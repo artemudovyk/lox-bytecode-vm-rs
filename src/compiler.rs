@@ -63,7 +63,6 @@ impl<'src> Compiler<'src> {
                 Err(e) => {
                     self.error(e);
                     self.sync_after_error();
-                    self.panic_mode = false;
                 }
             }
         }
@@ -156,72 +155,83 @@ impl<'src> Compiler<'src> {
                     }
                     Keyword::If => {
                         self.lexer.advance();
+
+                        // Condition
                         self.expect_token(TokenKind::LeftParen, "Expect '(' before if condition.")?;
                         self.emit_expr(0)?;
                         self.expect_token(TokenKind::RightParen, "Expect ')' after if condition.")?;
+
+                        // Then branch
                         self.emit(OpCode::JumpIfFalse);
                         // 2-byte placeholder
                         self.emit(0);
                         self.emit(0);
-                        let jump_code_start = self.chunk.code.len() - 2;
+                        let jump_if_false_code_start = self.chunk.code.len() - 2;
 
-                        match self.lexer.peek().kind {
-                            TokenKind::LeftBrace => {
-                                // self.lexer.advance();
-                                // let statements = self.parse_block()?;
-                                // Box::new(Stmt::Block(statements))
-                                todo!("Handle if then block")
+                        // Conditional jump does not pop value on the stack by default, but for if
+                        // statement we need to pop it.
+                        self.emit(OpCode::Pop);
+
+                        self.next_stmt()?;
+
+                        // Else branch. Always present, even if empty, to include OpCode::Pop for
+                        // condition value on the stack no matter what.
+                        // Add Jump offset before emitting else branch for truthy condition to not
+                        // fall through to the else branch.
+                        self.emit(OpCode::Jump);
+                        // 2-byte placeholder
+                        self.emit(0);
+                        self.emit(1);
+                        // Here so we pop condition no matter what branch we take.
+                        let jump_code_start = self.chunk.code.len() - 2;
+                        self.emit(OpCode::Pop);
+                        if let TokenKind::Keyword(Keyword::Else) = self.lexer.peek().kind {
+                            self.lexer.advance();
+                            self.next_stmt()?;
+
+                            let jump_len = self.chunk.code.len() - jump_code_start - 2;
+                            if jump_len > u16::MAX as usize {
+                                panic!("Can't jump that long.")
                             }
-                            // _ => match self.next_stmt()? {
-                            //     Some(s) => Box::new(s),
-                            //     None => Err(CompileError::EmptyIfStatement {
-                            //         line: self.current_line(),
-                            //     })?,
-                            // },
-                            _ => {
-                                self.next_stmt()?;
-                                // Jump len value split by bytes
-                                let jump_len = self.chunk.code.len() - jump_code_start - 2;
-                                if jump_len > u16::MAX as usize {
-                                    panic!("Can't jump that long.")
-                                }
-                                let [b1, b2] = (dbg!(jump_len) as u16).to_be_bytes();
-                                self.chunk.code[jump_code_start] = b1;
-                                self.chunk.code[jump_code_start + 1] = b2;
-                            }
-                        };
-                        // let else_stmt = match self.lexer.peek().kind {
-                        //     TokenKind::Keyword(Keyword::Else) => {
-                        //         self.lexer.advance();
-                        //         match self.lexer.peek().kind {
-                        //             TokenKind::LeftBrace => {
-                        //                 self.lexer.advance();
-                        //                 let statements = self.parse_block()?;
-                        //                 Some(Box::new(Stmt::Block(statements)))
-                        //             }
-                        //             _ => self.next_stmt()?.map(Box::new),
-                        //         }
-                        //     }
-                        //     _ => None,
-                        // };
-                        // return Ok(Some(Stmt::If {
-                        //     condition: cond,
-                        //     stmt,
-                        //     else_stmt,
-                        // }));
+                            let [b1, b2] = (jump_len as u16).to_be_bytes();
+                            self.chunk.code[jump_code_start] = b1;
+                            self.chunk.code[jump_code_start + 1] = b2;
+                        }
+
+                        // Calculate JumpIfFalse offset
+                        // -2: accomodate 2-byte jump value
+                        // -1: OpCode::Pop
+                        // -3: OpCode::Jump over else branch + its 2-byte jump value
+                        let jump_if_false_len =
+                            self.chunk.code.len() - jump_if_false_code_start - 6;
+                        if jump_if_false_len > u16::MAX as usize {
+                            panic!("Can't jump that long.")
+                        }
+                        let [b1, b2] = (jump_if_false_len as u16).to_be_bytes();
+                        self.chunk.code[jump_if_false_code_start] = b1;
+                        self.chunk.code[jump_if_false_code_start + 1] = b2;
+
                         return Ok(Some(true));
                     }
-                    _ => todo!("Unhandled keyword while parsing next statement."),
+                    other_keyword => {
+                        todo!(
+                            "Unhandled keyword while parsing next statement: '{other_keyword:?}'."
+                        )
+                    }
                 },
                 TokenKind::LeftBrace => {
                     self.lexer.advance();
-                    self.begin_scope();
-                    continue;
+                    self.block();
+                    // if self.scope_depth > 0 {
+                    return Ok(Some(true));
+                    // }
+                    // self.begin_scope();
+                    // continue;
                 }
-                TokenKind::RightBrace => {
-                    self.end_scope();
-                    self.lexer.advance();
-                }
+                // TokenKind::RightBrace => {
+                //     self.end_scope();
+                //     self.lexer.advance();
+                // }
                 // TokenKind::Keyword(Keyword::While) => {
                 //     self.lexer.advance();
                 //     self.expect_token(TokenKind::LeftParen, "Expect '('.")?;
@@ -367,6 +377,37 @@ impl<'src> Compiler<'src> {
         self.emit(idx);
     }
 
+    fn block(&mut self) {
+        let mut errors = vec![];
+        self.begin_scope();
+
+        loop {
+            match self.lexer.peek().kind {
+                TokenKind::RightBrace | TokenKind::Eof => {
+                    break;
+                }
+                TokenKind::Comment => {
+                    self.lexer.advance();
+                }
+                _ => {
+                    if let Err(err) = self.next_stmt() {
+                        errors.push(err);
+                        self.sync_after_error();
+                    }
+                }
+            }
+        }
+
+        if let Err(err) = self.expect_token(
+            TokenKind::RightBrace,
+            "Expect a closing bracket '}' at the end of the block.",
+        ) {
+            errors.push(err);
+        }
+
+        self.end_scope();
+    }
+
     pub fn next_expr(&mut self) -> Result<Expr<'src>, CompileError> {
         self.expr_bp(0)
     }
@@ -397,11 +438,11 @@ impl<'src> Compiler<'src> {
                             self.emit(idx);
                         }
                         _ => {
-                            self.emit(dbg!(OpCode::GetGlobal));
+                            self.emit(OpCode::GetGlobal);
                             // PERF: wastes space if variable name already in the constant vec
                             let idx = self
                                 .push_constant(Value::Obj(Obj::String(token.lexeme.to_owned())));
-                            self.emit(dbg!(idx));
+                            self.emit(idx);
                         }
                     }
                 } else {
@@ -974,7 +1015,7 @@ impl<'src> Compiler<'src> {
     // That way we do not report unnecessary errors that were most likely caused by the previous
     // error in the statement.
     fn sync_after_error(&mut self) {
-        if dbg!(self.prev_lexeme()) == Some(";") {
+        if self.prev_lexeme() == Some(";") {
             return;
         }
 
@@ -992,6 +1033,7 @@ impl<'src> Compiler<'src> {
                 | TokenKind::Keyword(Keyword::While)
                 | TokenKind::Keyword(Keyword::Print)
                 | TokenKind::Keyword(Keyword::Return) => {
+                    self.panic_mode = false;
                     return;
                 }
                 _ => continue,
@@ -1720,7 +1762,6 @@ var a;
 "#
         .strip_prefix("\n")
         .unwrap();
-        dbg!(&chunk);
         assert_eq!(format!("{}", chunk), expected);
     }
 
@@ -1743,7 +1784,6 @@ var a;
 "#
         .strip_prefix("\n")
         .unwrap();
-        dbg!(&chunk);
         assert_eq!(format!("{}", chunk), expected);
     }
 
@@ -1753,9 +1793,63 @@ var a;
         let chunk = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_TRUE
-0001 | OP_JUMP_IF_FALSE 3
-0004 | OP_CONSTANT [0] "condition was truthy"
-0006 | OP_PRINT
+0001 | OP_JUMP_IF_FALSE 8
+0004 | OP_POP
+0005 | OP_CONSTANT [0] "condition was truthy"
+0007 | OP_PRINT
+0008 | OP_JUMP 1
+0011 | OP_POP
+"#
+        .strip_prefix("\n")
+        .unwrap();
+        assert_eq!(format!("{}", chunk), expected);
+    }
+
+    #[test]
+    fn if_stmt_block_then_branch() {
+        let src = r#"
+if (true) {
+    print "condition was truthy";
+    print "second print";
+}
+"#;
+        let chunk = compile(src).unwrap();
+        let expected = r#"
+0000 2 OP_TRUE
+0001 | OP_JUMP_IF_FALSE 11
+0004 | OP_POP
+0005 3 OP_CONSTANT [0] "condition was truthy"
+0007 | OP_PRINT
+0008 4 OP_CONSTANT [1] "second print"
+0010 | OP_PRINT
+0011 6 OP_JUMP 1
+0014 | OP_POP
+"#
+        .strip_prefix("\n")
+        .unwrap();
+        assert_eq!(format!("{}", chunk), expected);
+    }
+
+    #[test]
+    fn if_stmt_with_else_branch() {
+        let src = r#"
+if (true) {
+    print "condition was truthy";
+} else {
+    print "condition was falsy";
+}
+    "#;
+        let chunk = compile(src).unwrap();
+        let expected = r#"
+0000 2 OP_TRUE
+0001 | OP_JUMP_IF_FALSE 7
+0004 | OP_POP
+0005 3 OP_CONSTANT [0] "condition was truthy"
+0007 | OP_PRINT
+0008 4 OP_JUMP 4
+0011 | OP_POP
+0012 5 OP_CONSTANT [1] "condition was falsy"
+0014 | OP_PRINT
 "#
         .strip_prefix("\n")
         .unwrap();

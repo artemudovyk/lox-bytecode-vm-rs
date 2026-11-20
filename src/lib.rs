@@ -33,6 +33,7 @@ pub enum OpCode {
     GetLocal,
     SetLocal,
     JumpIfFalse,
+    Jump,
 }
 
 impl TryFrom<u8> for OpCode {
@@ -62,6 +63,7 @@ impl TryFrom<u8> for OpCode {
             x if x == OpCode::GetLocal as u8 => Ok(OpCode::GetLocal),
             x if x == OpCode::SetLocal as u8 => Ok(OpCode::SetLocal),
             x if x == OpCode::JumpIfFalse as u8 => Ok(OpCode::JumpIfFalse),
+            x if x == OpCode::Jump as u8 => Ok(OpCode::Jump),
             _ => Err(()),
         }
     }
@@ -98,6 +100,7 @@ impl Display for OpCode {
             Self::GetLocal => write!(f, "OP_GET_LOCAL"),
             Self::SetLocal => write!(f, "OP_SET_LOCAL"),
             Self::JumpIfFalse => write!(f, "OP_JUMP_IF_FALSE"),
+            Self::Jump => write!(f, "OP_JUMP"),
         }
     }
 }
@@ -205,7 +208,7 @@ impl Chunk {
                     println!("{op:<16} [{local_slot}]");
                     *offset += 2;
                 }
-                OpCode::JumpIfFalse => {
+                OpCode::JumpIfFalse | OpCode::Jump => {
                     let b1 = self.code[*offset + 1];
                     let b2 = self.code[*offset + 2];
                     let jump_count = u16::from_be_bytes([b1, b2]);
@@ -245,8 +248,8 @@ impl Display for Chunk {
                 write!(f, "{line} ")?;
             }
 
-            match OpCode::try_from(dbg!(self.code[dbg!(offset)])) {
-                Ok(op) => match dbg!(&op) {
+            match OpCode::try_from(self.code[offset]) {
+                Ok(op) => match &op {
                     OpCode::Constant => {
                         let idx = self.code[offset + 1];
                         let val = &self.constants[idx as usize];
@@ -260,11 +263,11 @@ impl Display for Chunk {
                         offset += 2;
                     }
                     OpCode::GetLocal | OpCode::SetLocal => {
-                        let local_slot = dbg!(self.code[dbg!(offset) + 1]);
+                        let local_slot = self.code[offset + 1];
                         writeln!(f, "{op} [{local_slot}]")?;
                         offset += 2;
                     }
-                    OpCode::JumpIfFalse => {
+                    OpCode::JumpIfFalse | OpCode::Jump => {
                         let b1 = self.code[offset + 1];
                         let b2 = self.code[offset + 2];
                         let jump_count = u16::from_be_bytes([b1, b2]);

@@ -72,7 +72,7 @@ impl<W: Write, E: Write> Vm<W, E> {
             self.cursor = &chunk.code[0] as *const u8;
             let last = &chunk.code[chunk.code.len() - 1] as *const u8;
 
-            while dbg!(dbg!(last).offset_from(dbg!(self.cursor))) >= 0 {
+            while last.offset_from(self.cursor) >= 0 {
                 if self.tracing {
                     print!("          [");
                     for val in &self.stack {
@@ -285,7 +285,7 @@ impl<W: Write, E: Write> Vm<W, E> {
                                 "Unexpected identifier type".to_owned(),
                             )));
                         };
-                        let Some(value) = dbg!(self.stack.last()) else {
+                        let Some(value) = self.stack.last() else {
                             return Err(VmError::RuntimeError(RuntimeError::StackEmpty));
                         };
                         match self.globals.insert(ident.clone(), value.clone()) {
@@ -311,7 +311,7 @@ impl<W: Write, E: Write> Vm<W, E> {
                         self.move_cursor_n(2);
                     }
                     OpCode::JumpIfFalse => {
-                        let cond = match self.stack.pop() {
+                        let cond = match self.stack.last() {
                             Some(Value::Bool(cond)) => cond,
                             None => return Err(VmError::RuntimeError(RuntimeError::StackEmpty)),
                             Some(other) => {
@@ -325,12 +325,19 @@ impl<W: Write, E: Write> Vm<W, E> {
                             let b1 = *self.cursor.offset(1);
                             let b2 = *self.cursor.offset(2);
                             let jump_count = u16::from_be_bytes([b1, b2]);
-                            // `+ 2` to jump over the jump count itself
-                            self.move_cursor_n(jump_count as usize + 2);
+                            // `+2` to jump over the jump count and op code itself
+                            self.move_cursor_n(jump_count as usize + 3);
                         } else {
                             // Jump over op code and jump count 2-bytes short value
                             self.move_cursor_n(3)
                         }
+                    }
+                    OpCode::Jump => {
+                        let b1 = *self.cursor.offset(1);
+                        let b2 = *self.cursor.offset(2);
+                        let jump_count = u16::from_be_bytes([b1, b2]);
+                        // `+ 2` to jump over the jump count itself
+                        self.move_cursor_n(jump_count as usize + 2);
                     }
                 }
             }
@@ -602,7 +609,11 @@ print "prints no matter what";
     #[test]
     fn if_stmt_executes_then_branch_if_true() {
         let src = r#"
-if (true) print("condition was truthy");
+if (true) {
+    print "condition was truthy";
+} else {
+    print "condition was falsy";
+}
 print "prints no matter what";
 "#;
         let mut buf: Vec<u8> = Vec::new();
@@ -612,6 +623,26 @@ print "prints no matter what";
         assert_eq!(
             std::str::from_utf8(&buf).unwrap(),
             "\"condition was truthy\"\n\"prints no matter what\"\n"
+        );
+    }
+
+    #[test]
+    fn if_stmt_executes_else_branch_if_false() {
+        let src = r#"
+if (false) {
+    print "condition was truthy";
+} else {
+    print "condition was falsy";
+}
+print "prints no matter what";
+"#;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut vm = Vm::with_writers(&mut buf, io::stderr());
+        vm.tracing = true;
+        vm.interpret(src).unwrap();
+        assert_eq!(
+            std::str::from_utf8(&buf).unwrap(),
+            "\"condition was falsy\"\n\"prints no matter what\"\n"
         );
     }
 }
