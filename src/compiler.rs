@@ -155,11 +155,7 @@ impl<'src> Compiler<'src> {
                         self.expect_token(TokenKind::RightParen, "Expect ')' after if condition.")?;
 
                         // Then branch
-                        self.emit(OpCode::JumpIfFalse);
-                        // 2-byte placeholder
-                        self.emit(0);
-                        self.emit(0);
-                        let jump_if_false_code_start = self.chunk.code.len() - 2;
+                        let jump_if_false_code_start = self.init_jump(OpCode::JumpIfFalse, 0);
                         // Conditional jump does not pop value on the stack by default, but for if
                         // statement we need to pop it.
                         self.emit(OpCode::Pop);
@@ -170,23 +166,18 @@ impl<'src> Compiler<'src> {
                         // condition value on the stack no matter what.
                         // Add Jump offset before emitting else branch for truthy condition to not
                         // fall through to the else branch.
-                        self.emit(OpCode::Jump);
-                        // 2-byte placeholder
-                        self.emit(0);
-                        self.emit(1);
-                        // Here so we pop condition no matter what branch we take.
-                        let jump_code_start = self.chunk.code.len() - 2;
+                        let jump_code_start = self.init_jump(OpCode::Jump, 1);
 
                         // It's important to place this before the OpCode::Pop as it will be the operation
                         // we will land on after the jump.
-                        self.calculate_jump(jump_if_false_code_start);
+                        self.patch_jump(jump_if_false_code_start);
 
                         self.emit(OpCode::Pop);
 
                         if let TokenKind::Keyword(Keyword::Else) = self.lexer.peek().kind {
                             self.lexer.advance();
                             self.next_stmt()?;
-                            self.calculate_jump(jump_code_start);
+                            self.patch_jump(jump_code_start);
                         }
 
                         return Ok(Some(true));
@@ -1020,16 +1011,33 @@ impl<'src> Compiler<'src> {
         }
     }
 
-    /// `short_start` - start of the short (2-byte) value that represents a jump value that will be
+    /// Takes a jump type to make, e.g. JumpIfFalse or Jump, and returns the index of the short
+    /// value to patch later after the branch bytecode were emitted.
+    fn init_jump(&mut self, t: OpCode, initial: u8) -> usize {
+        if !matches!(t, OpCode::Jump | OpCode::JumpIfFalse) {
+            panic!(
+                "Incorrect jump type provided. This is an error of compiler internal implementation."
+            )
+        }
+
+        self.emit(t);
+        // 2-byte placeholder
+        self.emit(0);
+        self.emit(initial);
+
+        self.chunk.code.len() - 2
+    }
+
+    /// `start` - start of the short (2-byte) value that represents a jump value that will be
     /// modified.
-    fn calculate_jump(&mut self, short_start: usize) {
-        let len = self.chunk.code.len() - short_start - 2;
+    fn patch_jump(&mut self, start: usize) {
+        let len = self.chunk.code.len() - start - 2;
         if len > u16::MAX as usize {
             panic!("Can't jump that long.")
         }
         let [b1, b2] = (len as u16).to_be_bytes();
-        self.chunk.code[short_start] = b1;
-        self.chunk.code[short_start + 1] = b2;
+        self.chunk.code[start] = b1;
+        self.chunk.code[start + 1] = b2;
     }
 }
 
