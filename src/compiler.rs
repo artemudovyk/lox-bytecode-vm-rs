@@ -369,7 +369,7 @@ impl<'src> Compiler<'src> {
                 }
                 _ => {
                     if let Err(err) = self.next_stmt() {
-                        errors.push(err);
+                        self.error(err);
                         self.sync_after_error();
                     }
                 }
