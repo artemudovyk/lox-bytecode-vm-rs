@@ -167,7 +167,6 @@ impl<'src> Compiler<'src> {
                         self.emit(0);
                         self.emit(0);
                         let jump_if_false_code_start = self.chunk.code.len() - 2;
-
                         // Conditional jump does not pop value on the stack by default, but for if
                         // statement we need to pop it.
                         self.emit(OpCode::Pop);
@@ -184,32 +183,18 @@ impl<'src> Compiler<'src> {
                         self.emit(1);
                         // Here so we pop condition no matter what branch we take.
                         let jump_code_start = self.chunk.code.len() - 2;
+
+                        // It's important to place this before the OpCode::Pop as it will be the operation
+                        // we will land on after the jump.
+                        self.calculate_jump(jump_if_false_code_start);
+
                         self.emit(OpCode::Pop);
+
                         if let TokenKind::Keyword(Keyword::Else) = self.lexer.peek().kind {
                             self.lexer.advance();
                             self.next_stmt()?;
-
-                            let jump_len = self.chunk.code.len() - jump_code_start - 2;
-                            if jump_len > u16::MAX as usize {
-                                panic!("Can't jump that long.")
-                            }
-                            let [b1, b2] = (jump_len as u16).to_be_bytes();
-                            self.chunk.code[jump_code_start] = b1;
-                            self.chunk.code[jump_code_start + 1] = b2;
+                            self.calculate_jump(jump_code_start);
                         }
-
-                        // Calculate JumpIfFalse offset
-                        // -2: accomodate 2-byte jump value
-                        // -1: OpCode::Pop
-                        // -3: OpCode::Jump over else branch + its 2-byte jump value
-                        let jump_if_false_len =
-                            self.chunk.code.len() - jump_if_false_code_start - 6;
-                        if jump_if_false_len > u16::MAX as usize {
-                            panic!("Can't jump that long.")
-                        }
-                        let [b1, b2] = (jump_if_false_len as u16).to_be_bytes();
-                        self.chunk.code[jump_if_false_code_start] = b1;
-                        self.chunk.code[jump_if_false_code_start + 1] = b2;
 
                         return Ok(Some(true));
                     }
@@ -1016,6 +1001,7 @@ impl<'src> Compiler<'src> {
     // error in the statement.
     fn sync_after_error(&mut self) {
         if self.prev_lexeme() == Some(";") {
+            self.panic_mode = false;
             return;
         }
 
@@ -1039,6 +1025,18 @@ impl<'src> Compiler<'src> {
                 _ => continue,
             }
         }
+    }
+
+    /// `short_start` - start of the short (2-byte) value that represents a jump value that will be
+    /// modified.
+    fn calculate_jump(&mut self, short_start: usize) {
+        let len = self.chunk.code.len() - short_start - 2;
+        if len > u16::MAX as usize {
+            panic!("Can't jump that long.")
+        }
+        let [b1, b2] = (len as u16).to_be_bytes();
+        self.chunk.code[short_start] = b1;
+        self.chunk.code[short_start + 1] = b2;
     }
 }
 
@@ -1793,7 +1791,7 @@ var a;
         let chunk = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_TRUE
-0001 | OP_JUMP_IF_FALSE 8
+0001 | OP_JUMP_IF_FALSE 7
 0004 | OP_POP
 0005 | OP_CONSTANT [0] "condition was truthy"
 0007 | OP_PRINT
@@ -1816,13 +1814,13 @@ if (true) {
         let chunk = compile(src).unwrap();
         let expected = r#"
 0000 2 OP_TRUE
-0001 | OP_JUMP_IF_FALSE 11
+0001 | OP_JUMP_IF_FALSE 10
 0004 | OP_POP
 0005 3 OP_CONSTANT [0] "condition was truthy"
 0007 | OP_PRINT
 0008 4 OP_CONSTANT [1] "second print"
 0010 | OP_PRINT
-0011 6 OP_JUMP 1
+0011 5 OP_JUMP 1
 0014 | OP_POP
 "#
         .strip_prefix("\n")
@@ -1830,18 +1828,36 @@ if (true) {
         assert_eq!(format!("{}", chunk), expected);
     }
 
+    // 0000 2 OP_TRUE
+    // 0001 | OP_JUMP_IF_FALSE 10
+    // 0002 --- byte <== jump_if_false_code_start
+    // 0003 --- byte
+    // 0004 | OP_POP
+    // 0005 3 OP_CONSTANT [0] "condition was truthy"
+    // 0006 --- byte
+    // 0007 | OP_PRINT
+    // 0008 4 OP_CONSTANT [1] "second print"
+    // 0009 --- byte
+    // 0010 | OP_PRINT
+    // 0011 6 OP_JUMP 1
+    // 0012 --- byte <== jump_code_start
+    // 0013 --- byte
+    // 0014 | OP_POP <== TARGET JUMP IF FALSE
+    // 0015 EMPTY <== TARGET JUMP = +1
+
     #[test]
     fn if_stmt_with_else_branch() {
         let src = r#"
-if (true) {
+if (false) {
     print "condition was truthy";
 } else {
     print "condition was falsy";
 }
+print "prints no matter what";
     "#;
         let chunk = compile(src).unwrap();
         let expected = r#"
-0000 2 OP_TRUE
+0000 2 OP_FALSE
 0001 | OP_JUMP_IF_FALSE 7
 0004 | OP_POP
 0005 3 OP_CONSTANT [0] "condition was truthy"
@@ -1850,6 +1866,8 @@ if (true) {
 0011 | OP_POP
 0012 5 OP_CONSTANT [1] "condition was falsy"
 0014 | OP_PRINT
+0015 7 OP_CONSTANT [2] "prints no matter what"
+0017 | OP_PRINT
 "#
         .strip_prefix("\n")
         .unwrap();
