@@ -5,7 +5,7 @@ use std::{
 
 use crate::{
     Chunk, OpCode,
-    compiler::{CompileError, Local, compile},
+    compiler::{CompileError, compile},
     value::{Obj, Value},
 };
 

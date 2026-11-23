@@ -15,12 +15,6 @@ pub(crate) struct Local<'src> {
     depth: usize,
 }
 
-impl<'src> Local<'src> {
-    fn new(name: &'src str, depth: usize) -> Self {
-        Self { name, depth }
-    }
-}
-
 #[allow(dead_code)]
 pub struct Compiler<'src> {
     chunk: Chunk,
@@ -96,7 +90,6 @@ impl<'src> Compiler<'src> {
     /// Returns Ok(None) when reached end of file.
     pub fn next_stmt(&mut self) -> Result<Option<bool>, CompileError> {
         loop {
-            let peeked = self.lexer.peek();
             match &self.lexer.peek().kind {
                 TokenKind::Keyword(Keyword::Print) => {
                     self.lexer.advance(); // Consume `print` keyword
@@ -1193,10 +1186,6 @@ impl Op {
             _ => None,
         }
     }
-
-    fn postfix_as_op_code(&self) -> Option<OpCode> {
-        todo!()
-    }
 }
 
 impl<'src> TryFrom<&Token<'src>> for Op {
@@ -1233,6 +1222,7 @@ impl<'src> TryFrom<Token<'src>> for Op {
     }
 }
 
+#[allow(dead_code)]
 enum CurrentClass<'src> {
     Class(&'src str),
     Subclass(&'src str),
