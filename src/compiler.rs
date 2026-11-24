@@ -706,13 +706,32 @@ impl<'src> Compiler<'src> {
             return Err(self.new_compile_error(CompileErrorKind::LocalRedeclarationsNotAllowed));
         }
 
-        self.locals.push(Local {
-            name,
-            depth: self.scope_depth,
-        });
-        //
-        self.emit(OpCode::SetLocal);
-        self.emit((self.locals.len() - 1) as u8);
+        if let Some((idx, _local)) = self
+            .locals
+            .iter()
+            // Go backward and check all locals for up to scope of the potential local as all locals
+            // in the vec are in order.
+            .enumerate()
+            .rev()
+            .find(|(_, v)| v.name == name)
+        {
+            self.emit(OpCode::SetLocal);
+            self.emit(idx as u8);
+        } else {
+            self.locals.push(Local {
+                name,
+                depth: self.scope_depth,
+            });
+            self.emit(OpCode::SetLocal);
+            self.emit((self.locals.len() - 1) as u8);
+        }
+
+        // self.locals.push(Local {
+        //     name,
+        //     depth: self.scope_depth,
+        // });
+        // self.emit(OpCode::SetLocal);
+        // self.emit((self.locals.len() - 1) as u8);
 
         Ok(())
     }

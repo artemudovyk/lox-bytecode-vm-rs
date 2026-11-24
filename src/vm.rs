@@ -669,4 +669,25 @@ print false or 1.0;
         vm.interpret(src).unwrap();
         assert_eq!(std::str::from_utf8(&buf).unwrap(), "1.0\n");
     }
+
+    #[test]
+    fn local_mutable_from_inner_scopes() {
+        let src = r#"
+{
+    var x = 0;
+    {
+        x = x + 1;
+    }
+    {
+        x = x + 2;
+    }
+    print x;
 }
+"#;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut vm = Vm::with_writers(&mut buf, io::stderr());
+        vm.tracing = true;
+        vm.interpret(src).unwrap();
+        assert_eq!(std::str::from_utf8(&buf).unwrap(), "3.0\n");
+    }
+
