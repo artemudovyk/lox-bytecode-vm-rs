@@ -615,6 +615,15 @@ impl<'src> Compiler<'src> {
                             self.emit(OpCode::Pop);
                             jump
                         }
+                        Op::Or => {
+                            // Set initial jump value as 3 because there is always one jump
+                            // instruction + its 2-byte value. That way we do not need to patch it
+                            // after emmiting a next jump.
+                            self.init_jump(OpCode::JumpIfFalse, 3);
+                            let jump = self.init_jump(OpCode::Jump, 0);
+                            self.emit(OpCode::Pop);
+                            jump
+                        }
                         _ => 0,
                     };
                     self.emit_expr(r_bp)?;
@@ -639,6 +648,7 @@ impl<'src> Compiler<'src> {
                             self.emit(OpCode::Not);
                         }
                         Op::And => self.patch_jump(jump),
+                        Op::Or => self.patch_jump(jump),
                         _ => unreachable!(
                             "Operation should not be considered as infix or there's a bug."
                         ),
@@ -1884,6 +1894,23 @@ print "prints no matter what";
 0004 | OP_POP
 0005 | OP_TRUE
 0006 | OP_POP
+"#
+        .strip_prefix("\n")
+        .unwrap();
+        assert_eq!(format!("{}", chunk), expected);
+    }
+
+    #[test]
+    fn or_operator() {
+        let src = r#"false or true;"#;
+        let chunk = compile(src).unwrap();
+        let expected = r#"
+0000 1 OP_FALSE
+0001 | OP_JUMP_IF_FALSE 3
+0004 | OP_JUMP 2
+0007 | OP_POP
+0008 | OP_TRUE
+0009 | OP_POP
 "#
         .strip_prefix("\n")
         .unwrap();

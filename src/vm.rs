@@ -657,4 +657,16 @@ print false and 1.0;
         vm.interpret(src).unwrap();
         assert_eq!(std::str::from_utf8(&buf).unwrap(), "false\n");
     }
+
+    #[test]
+    fn or_operator_shortcurcuits() {
+        let src = r#"
+print false or 1.0;
+"#;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut vm = Vm::with_writers(&mut buf, io::stderr());
+        vm.tracing = true;
+        vm.interpret(src).unwrap();
+        assert_eq!(std::str::from_utf8(&buf).unwrap(), "1.0\n");
+    }
 }
