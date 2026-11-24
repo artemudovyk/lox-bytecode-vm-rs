@@ -181,6 +181,25 @@ impl<'src> Compiler<'src> {
 
                     return Ok(Some(true));
                 }
+                TokenKind::Keyword(Keyword::While) => {
+                    self.lexer.advance();
+
+                    let loop_start = self.loop_start();
+
+                    // Condition
+                    self.expect_token(TokenKind::LeftParen, "Expect '(' before while condition.")?;
+                    self.emit_expr(0)?;
+                    self.expect_token(TokenKind::RightParen, "Expect ')' after while condition.")?;
+
+                    // Loop body
+                    let jump = self.init_jump(OpCode::JumpIfFalse, 0);
+                    self.emit(OpCode::Pop); // Pop condition from the stack
+                    self.next_stmt()?;
+                    self.emit_loop(loop_start);
+                    self.patch_jump(jump);
+                    self.emit(OpCode::Pop); // Pop condition from the stack
+                    return Ok(Some(true));
+                }
                 TokenKind::LeftBrace => {
                     self.lexer.advance();
                     self.block();
@@ -1070,6 +1089,23 @@ impl<'src> Compiler<'src> {
         self.chunk.code[start] = b1;
         self.chunk.code[start + 1] = b2;
     }
+
+    fn loop_start(&mut self) -> usize {
+        self.chunk.code.len()
+    }
+
+    /// `start` - start of the short (2-byte) value that represents a jump value that will be
+    /// modified.
+    fn emit_loop(&mut self, start: usize) {
+        let len = self.chunk.code.len() - start;
+        if len > u16::MAX as usize {
+            panic!("Can't jump that long.")
+        }
+        let [b1, b2] = (len as u16).to_be_bytes();
+        self.emit(OpCode::Loop);
+        self.emit(b1);
+        self.emit(b2);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1930,6 +1966,28 @@ print "prints no matter what";
 0007 | OP_POP
 0008 | OP_TRUE
 0009 | OP_POP
+"#
+        .strip_prefix("\n")
+        .unwrap();
+        assert_eq!(format!("{}", chunk), expected);
+    }
+
+    #[test]
+    fn while_stmt() {
+        let src = r#"
+while (true) {
+    print "infinite";
+}
+        "#;
+        let chunk = compile(src).unwrap();
+        let expected = r#"
+0000 2 OP_TRUE
+0001 | OP_JUMP_IF_FALSE 7
+0004 | OP_POP
+0005 3 OP_CONSTANT [0] "infinite"
+0007 | OP_PRINT
+0008 4 OP_LOOP 8
+0011 | OP_POP
 "#
         .strip_prefix("\n")
         .unwrap();

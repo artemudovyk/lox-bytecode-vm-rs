@@ -66,8 +66,6 @@ impl<W: Write, E: Write> Vm<W, E> {
             todo!("Return error that the chunk bytecode vec is empty");
         }
 
-        chunk.disassemble("test");
-
         unsafe {
             self.cursor = &chunk.code[0] as *const u8;
             let last = &chunk.code[chunk.code.len() - 1] as *const u8;
@@ -339,6 +337,12 @@ impl<W: Write, E: Write> Vm<W, E> {
                         // `+ 2` to jump over the jump count itself
                         self.move_cursor_n(jump_count as usize + 2);
                     }
+                    OpCode::Loop => {
+                        let b1 = *self.cursor.offset(1);
+                        let b2 = *self.cursor.offset(2);
+                        let jump_count = u16::from_be_bytes([b1, b2]);
+                        self.back_cursor_n(jump_count as usize);
+                    }
                 }
             }
 
@@ -355,6 +359,12 @@ impl<W: Write, E: Write> Vm<W, E> {
     fn move_cursor_n(&mut self, n: usize) {
         unsafe {
             self.cursor = self.cursor.add(n);
+        }
+    }
+
+    fn back_cursor_n(&mut self, n: usize) {
+        unsafe {
+            self.cursor = self.cursor.sub(n);
         }
     }
 }
@@ -691,3 +701,21 @@ print false or 1.0;
         assert_eq!(std::str::from_utf8(&buf).unwrap(), "3.0\n");
     }
 
+    #[test]
+    fn while_loop() {
+        let src = r#"
+{
+    var i = 0;
+    while (i <= 3) {
+        print i;
+        i = i + 1;
+    }
+}
+"#;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut vm = Vm::with_writers(&mut buf, io::stderr());
+        vm.tracing = true;
+        vm.interpret(src).unwrap();
+        assert_eq!(std::str::from_utf8(&buf).unwrap(), "0.0\n1.0\n2.0\n3.0\n");
+    }
+}
