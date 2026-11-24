@@ -745,13 +745,6 @@ impl<'src> Compiler<'src> {
             self.emit((self.locals.len() - 1) as u8);
         }
 
-        // self.locals.push(Local {
-        //     name,
-        //     depth: self.scope_depth,
-        // });
-        // self.emit(OpCode::SetLocal);
-        // self.emit((self.locals.len() - 1) as u8);
-
         Ok(())
     }
 
