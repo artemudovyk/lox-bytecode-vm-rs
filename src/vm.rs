@@ -645,4 +645,16 @@ print "prints no matter what";
             "\"condition was falsy\"\n\"prints no matter what\"\n"
         );
     }
+
+    #[test]
+    fn and_operator_shortcurcuits() {
+        let src = r#"
+print false and 1.0;
+"#;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut vm = Vm::with_writers(&mut buf, io::stderr());
+        vm.tracing = true;
+        vm.interpret(src).unwrap();
+        assert_eq!(std::str::from_utf8(&buf).unwrap(), "false\n");
+    }
 }

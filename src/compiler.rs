@@ -126,68 +126,61 @@ impl<'src> Compiler<'src> {
                     }
                     return Ok(Some(true));
                 }
-                TokenKind::Keyword(keyword) => match keyword {
-                    Keyword::Return => {
-                        self.lexer.advance();
-                        match self.lexer.peek().kind {
-                            TokenKind::Semicolon => {
-                                self.lexer.advance();
-                                self.emit(OpCode::Return);
-                                return Ok(Some(false));
-                            }
-                            _ => {
-                                self.emit_expr(0)?;
-                                self.expect_token(
-                                    TokenKind::Semicolon,
-                                    "Expect ';' at the end of the return statement.",
-                                )?;
-                                self.emit(OpCode::Return);
-                                return Ok(Some(false));
-                            }
-                        }
-                    }
-                    Keyword::If => {
-                        self.lexer.advance();
-
-                        // Condition
-                        self.expect_token(TokenKind::LeftParen, "Expect '(' before if condition.")?;
-                        self.emit_expr(0)?;
-                        self.expect_token(TokenKind::RightParen, "Expect ')' after if condition.")?;
-
-                        // Then branch
-                        let jump_if_false_code_start = self.init_jump(OpCode::JumpIfFalse, 0);
-                        // Conditional jump does not pop value on the stack by default, but for if
-                        // statement we need to pop it.
-                        self.emit(OpCode::Pop);
-
-                        self.next_stmt()?;
-
-                        // Else branch. Always present, even if empty, to include OpCode::Pop for
-                        // condition value on the stack no matter what.
-                        // Add Jump offset before emitting else branch for truthy condition to not
-                        // fall through to the else branch.
-                        let jump_code_start = self.init_jump(OpCode::Jump, 1);
-
-                        // It's important to place this before the OpCode::Pop as it will be the operation
-                        // we will land on after the jump.
-                        self.patch_jump(jump_if_false_code_start);
-
-                        self.emit(OpCode::Pop);
-
-                        if let TokenKind::Keyword(Keyword::Else) = self.lexer.peek().kind {
+                TokenKind::Keyword(Keyword::Return) => {
+                    self.lexer.advance();
+                    match self.lexer.peek().kind {
+                        TokenKind::Semicolon => {
                             self.lexer.advance();
-                            self.next_stmt()?;
-                            self.patch_jump(jump_code_start);
+                            self.emit(OpCode::Return);
+                            return Ok(Some(false));
                         }
+                        _ => {
+                            self.emit_expr(0)?;
+                            self.expect_token(
+                                TokenKind::Semicolon,
+                                "Expect ';' at the end of the return statement.",
+                            )?;
+                            self.emit(OpCode::Return);
+                            return Ok(Some(false));
+                        }
+                    }
+                }
+                TokenKind::Keyword(Keyword::If) => {
+                    self.lexer.advance();
 
-                        return Ok(Some(true));
+                    // Condition
+                    self.expect_token(TokenKind::LeftParen, "Expect '(' before if condition.")?;
+                    self.emit_expr(0)?;
+                    self.expect_token(TokenKind::RightParen, "Expect ')' after if condition.")?;
+
+                    // Then branch
+                    let jump_if_false_code_start = self.init_jump(OpCode::JumpIfFalse, 0);
+                    // Conditional jump does not pop value on the stack by default, but for if
+                    // statement we need to pop it.
+                    self.emit(OpCode::Pop);
+
+                    self.next_stmt()?;
+
+                    // Else branch. Always present, even if empty, to include OpCode::Pop for
+                    // condition value on the stack no matter what.
+                    // Add Jump offset before emitting else branch for truthy condition to not
+                    // fall through to the else branch.
+                    let jump_code_start = self.init_jump(OpCode::Jump, 1);
+
+                    // It's important to place this before the OpCode::Pop as it will be the operation
+                    // we will land on after the jump.
+                    self.patch_jump(jump_if_false_code_start);
+
+                    self.emit(OpCode::Pop);
+
+                    if let TokenKind::Keyword(Keyword::Else) = self.lexer.peek().kind {
+                        self.lexer.advance();
+                        self.next_stmt()?;
+                        self.patch_jump(jump_code_start);
                     }
-                    other_keyword => {
-                        todo!(
-                            "Unhandled keyword while parsing next statement: '{other_keyword:?}'."
-                        )
-                    }
-                },
+
+                    return Ok(Some(true));
+                }
                 TokenKind::LeftBrace => {
                     self.lexer.advance();
                     self.block();
@@ -616,6 +609,14 @@ impl<'src> Compiler<'src> {
                     }
                     // Otherwise, we advance with the rest of the expression.
                     self.lexer.advance();
+                    let jump = match op {
+                        Op::And => {
+                            let jump = self.init_jump(OpCode::JumpIfFalse, 0);
+                            self.emit(OpCode::Pop);
+                            jump
+                        }
+                        _ => 0,
+                    };
                     self.emit_expr(r_bp)?;
                     match op {
                         Op::Add => self.emit(OpCode::Add),
@@ -637,6 +638,7 @@ impl<'src> Compiler<'src> {
                             self.emit(OpCode::Greater);
                             self.emit(OpCode::Not);
                         }
+                        Op::And => self.patch_jump(jump),
                         _ => unreachable!(
                             "Operation should not be considered as infix or there's a bug."
                         ),
@@ -1866,6 +1868,22 @@ print "prints no matter what";
 0014 | OP_PRINT
 0015 7 OP_CONSTANT [2] "prints no matter what"
 0017 | OP_PRINT
+"#
+        .strip_prefix("\n")
+        .unwrap();
+        assert_eq!(format!("{}", chunk), expected);
+    }
+
+    #[test]
+    fn and_operator() {
+        let src = r#"false and true;"#;
+        let chunk = compile(src).unwrap();
+        let expected = r#"
+0000 1 OP_FALSE
+0001 | OP_JUMP_IF_FALSE 2
+0004 | OP_POP
+0005 | OP_TRUE
+0006 | OP_POP
 "#
         .strip_prefix("\n")
         .unwrap();
