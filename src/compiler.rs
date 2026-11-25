@@ -224,6 +224,8 @@ impl<'src> Compiler<'src> {
 
                     // Condition
                     let cond_loop = self.init_loop();
+                    // TODO: handle empty condition clause when we'll have a return statement
+                    // working with functions to test it with.
                     self.emit_expr(0)?;
                     self.expect_token(
                         TokenKind::Semicolon,
@@ -232,6 +234,7 @@ impl<'src> Compiler<'src> {
                     let jump_if_false = self.init_jump(OpCode::JumpIfFalse, 0);
                     self.emit(OpCode::Pop); // Pop condition from the stack
                     // This will jump over increment that must be executed at the end of the loop.
+                    // TODO: can be omitted if there's no increment at all.
                     let to_body_jump = self.init_jump(OpCode::Jump, 0);
 
                     // Increment
@@ -1035,6 +1038,7 @@ impl<'src> Compiler<'src> {
     // That way we do not report unnecessary errors that were most likely caused by the previous
     // error in the statement.
     fn sync_after_error(&mut self) {
+        // Cleanup
         self.in_var_decl = false;
         self.panic_mode = false;
 
@@ -1057,9 +1061,9 @@ impl<'src> Compiler<'src> {
                 | TokenKind::Keyword(Keyword::Return) => {
                     return;
                 }
-                // NOTE: end scope if the error was propagated while parsing some kind of block or
-                // for loop with the initializer
                 TokenKind::RightBrace => {
+                    // Cleanup scope if the error was propagated while parsing some kind of block or
+                    // for loop with the initializer.
                     self.end_scope();
                     return;
                 }
