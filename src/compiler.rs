@@ -183,8 +183,7 @@ impl<'src> Compiler<'src> {
                 }
                 TokenKind::Keyword(Keyword::While) => {
                     self.lexer.advance();
-
-                    let loop_start = self.loop_start();
+                    let loop_start = self.init_loop();
 
                     // Condition
                     self.expect_token(TokenKind::LeftParen, "Expect '(' before while condition.")?;
@@ -200,6 +199,66 @@ impl<'src> Compiler<'src> {
                     self.emit(OpCode::Pop); // Pop condition from the stack
                     return Ok(Some(true));
                 }
+                TokenKind::Keyword(Keyword::For) => {
+                    self.lexer.advance();
+
+                    self.expect_token(TokenKind::LeftParen, "Expect '(' after 'for' keyword.")?;
+                    // Initializer
+                    // TODO: this is flaky because the code between begin and end scopes can bubble
+                    // up an error that will lead to scope not properly closing?
+                    // Think about a way to mitigate this. Maybe close scope during sync?
+                    self.begin_scope();
+
+                    match self.lexer.peek().kind {
+                        TokenKind::Semicolon => {
+                            self.lexer.advance();
+                        }
+                        _ => {
+                            self.next_stmt()?;
+                        }
+                    }
+
+                    // Condition
+                    let cond_loop = self.init_loop();
+                    self.emit_expr(0)?;
+                    self.expect_token(
+                        TokenKind::Semicolon,
+                        "Expect ';' after for loop condition.",
+                    )?;
+                    let jump_if_false = self.init_jump(OpCode::JumpIfFalse, 0);
+                    self.emit(OpCode::Pop); // Pop condition from the stack
+                    // This will jump over increment that must be executed at the end of the loop.
+                    let to_body_jump = self.init_jump(OpCode::Jump, 0);
+
+                    // Increment
+                    let mut incr_loop = None;
+                    match self.lexer.peek().kind {
+                        TokenKind::RightParen => {}
+                        _ => {
+                            incr_loop = Some(self.init_loop());
+                            self.emit_expr(0)?;
+                            self.emit_loop(cond_loop);
+                        }
+                    }
+                    self.expect_token(
+                        TokenKind::RightParen,
+                        "Expect ')' after for loop increment.",
+                    )?;
+
+                    // Body
+                    self.patch_jump(to_body_jump);
+                    self.next_stmt()?;
+                    if let Some(v) = incr_loop {
+                        self.emit_loop(v);
+                    } else {
+                        self.emit_loop(cond_loop);
+                    }
+                    self.patch_jump(jump_if_false);
+                    self.emit(OpCode::Pop); // Pop condition from the stack
+
+                    self.end_scope();
+                    return Ok(Some(true));
+                }
                 TokenKind::LeftBrace => {
                     self.lexer.advance();
                     self.block();
@@ -212,67 +271,6 @@ impl<'src> Compiler<'src> {
                 // TokenKind::RightBrace => {
                 //     self.end_scope();
                 //     self.lexer.advance();
-                // }
-                // TokenKind::Keyword(Keyword::While) => {
-                //     self.lexer.advance();
-                //     self.expect_token(TokenKind::LeftParen, "Expect '('.")?;
-                //     let cond = self.next_expr()?;
-                //     self.expect_token(TokenKind::RightParen, "Expect ')'.")?;
-                //     let body = match self.lexer.peek().kind {
-                //         TokenKind::LeftBrace => {
-                //             self.lexer.advance();
-                //             let statements = self.parse_block()?;
-                //             Box::new(Stmt::Block(statements))
-                //         }
-                //         _ => match self.next_stmt()? {
-                //             Some(s) => Box::new(s),
-                //             None => Err(CompileError::EmptyWhileStatement {
-                //                 line: self.current_line(),
-                //             })?,
-                //         },
-                //     };
-                //     return Ok(Some(Stmt::While {
-                //         condition: cond,
-                //         body,
-                //     }));
-                // }
-                // TokenKind::Keyword(Keyword::For) => {
-                //     self.lexer.advance();
-                //     self.expect_token(TokenKind::LeftParen, "Expect '('.")?;
-                //     let initializer = match self.lexer.peek().kind {
-                //         TokenKind::Semicolon => {
-                //             self.lexer.advance();
-                //             None
-                //         }
-                //         _ => Some(self.next_stmt()?.expect("Expect a statement")),
-                //     };
-                //     let cond = self.next_expr()?;
-                //     self.expect_token(TokenKind::Semicolon, "Expect ';'.")?;
-                //     let increment = match self.lexer.peek().kind {
-                //         TokenKind::RightParen => None,
-                //         _ => Some(self.next_expr()?),
-                //     };
-                //     self.expect_token(TokenKind::RightParen, "Expect ')'.")?;
-                //     let body = match self.lexer.peek().kind {
-                //         TokenKind::LeftBrace => {
-                //             self.lexer.advance();
-                //             let statements = self.parse_block()?;
-                //             Box::new(Stmt::Block(statements))
-                //         }
-                //         _ => match self.next_stmt()? {
-                //             Some(s) => Box::new(s),
-                //             // TODO: change to for-related error
-                //             None => Err(CompileError::EmptyWhileStatement {
-                //                 line: self.current_line(),
-                //             })?,
-                //         },
-                //     };
-                //     return Ok(Some(Stmt::For {
-                //         initializer: initializer.map(Box::new),
-                //         condition: cond,
-                //         increment,
-                //         body,
-                //     }));
                 // }
                 // TokenKind::Keyword(Keyword::Fun) => {
                 //     self.lexer.advance(); // step over `fun` keyword
@@ -713,17 +711,17 @@ impl<'src> Compiler<'src> {
         if self.locals.len() >= 256 {
             return Err(self.new_compile_error(CompileErrorKind::TooManyLocals));
         }
-        if self
-            .locals
-            .iter()
-            // Go backward and check all locals for up to scope of the potential local as all locals
-            // in the vec are in order.
-            .rev()
-            .take_while(|v| v.depth >= self.scope_depth)
-            .any(|local| local.name == name && local.depth == self.scope_depth)
-        {
-            return Err(self.new_compile_error(CompileErrorKind::LocalRedeclarationsNotAllowed));
-        }
+        // if self
+        //     .locals
+        //     .iter()
+        //     // Go backward and check all locals for up to scope of the potential local as all locals
+        //     // in the vec are in order.
+        //     .rev()
+        //     .take_while(|v| v.depth >= self.scope_depth)
+        //     .any(|local| local.name == name && local.depth == self.scope_depth)
+        // {
+        //     return Err(self.new_compile_error(CompileErrorKind::LocalRedeclarationsNotAllowed));
+        // }
 
         if let Some((idx, _local)) = self
             .locals
@@ -1037,7 +1035,6 @@ impl<'src> Compiler<'src> {
             match &token.kind {
                 TokenKind::Eof
                 | TokenKind::Semicolon
-                | TokenKind::RightBrace
                 | TokenKind::Keyword(Keyword::Var)
                 | TokenKind::Keyword(Keyword::Fun)
                 | TokenKind::Keyword(Keyword::Class)
@@ -1046,6 +1043,13 @@ impl<'src> Compiler<'src> {
                 | TokenKind::Keyword(Keyword::While)
                 | TokenKind::Keyword(Keyword::Print)
                 | TokenKind::Keyword(Keyword::Return) => {
+                    self.panic_mode = false;
+                    return;
+                }
+                // NOTE: end scope if the error was propagated while parsing some kind of block or
+                // for loop with the initializer
+                TokenKind::RightBrace => {
+                    self.end_scope();
                     self.panic_mode = false;
                     return;
                 }
@@ -1083,7 +1087,7 @@ impl<'src> Compiler<'src> {
         self.chunk.code[start + 1] = b2;
     }
 
-    fn loop_start(&mut self) -> usize {
+    fn init_loop(&mut self) -> usize {
         self.chunk.code.len()
     }
 
@@ -1966,7 +1970,7 @@ print "prints no matter what";
     }
 
     #[test]
-    fn while_stmt() {
+    fn while_loop() {
         let src = r#"
 while (true) {
     print "infinite";
@@ -1981,6 +1985,43 @@ while (true) {
 0007 | OP_PRINT
 0008 4 OP_LOOP 8
 0011 | OP_POP
+"#
+        .strip_prefix("\n")
+        .unwrap();
+        assert_eq!(format!("{}", chunk), expected);
+    }
+
+    #[test]
+    fn for_loop() {
+        let src = r#"
+for (var i = 0; i < 10; i = i + 1) {
+    print i;
+}
+"#;
+        let chunk = compile(src).unwrap();
+
+        // NOTE: Got confused for a second why two OP_POP required at the end of the expected
+        // bytecode. First is expected to pop the condition from the stack, but the next one is
+        // required to pop the local from the stack we put in the for loop initializer.
+        let expected = r#"
+0000 2 OP_CONSTANT [0] 0.0
+0002 | OP_SET_LOCAL [0]
+0004 | OP_GET_LOCAL [0]
+0006 | OP_CONSTANT [1] 10.0
+0008 | OP_LESS
+0009 | OP_JUMP_IF_FALSE 20
+0012 | OP_POP
+0013 | OP_JUMP 10
+0016 | OP_GET_LOCAL [0]
+0018 | OP_CONSTANT [2] 1.0
+0020 | OP_ADD
+0021 | OP_SET_LOCAL [0]
+0023 | OP_LOOP 19
+0026 3 OP_GET_LOCAL [0]
+0028 | OP_PRINT
+0029 4 OP_LOOP 13
+0032 | OP_POP
+0033 | OP_POP
 "#
         .strip_prefix("\n")
         .unwrap();

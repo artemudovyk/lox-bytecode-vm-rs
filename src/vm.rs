@@ -335,7 +335,7 @@ impl<W: Write, E: Write> Vm<W, E> {
                         let b2 = *self.cursor.offset(2);
                         let jump_count = u16::from_be_bytes([b1, b2]);
                         // `+ 2` to jump over the jump count itself
-                        self.move_cursor_n(jump_count as usize + 2);
+                        self.move_cursor_n(jump_count as usize + 3);
                     }
                     OpCode::Loop => {
                         let b1 = *self.cursor.offset(1);
@@ -717,5 +717,22 @@ print false or 1.0;
         vm.tracing = true;
         vm.interpret(src).unwrap();
         assert_eq!(std::str::from_utf8(&buf).unwrap(), "0.0\n1.0\n2.0\n3.0\n");
+    }
+
+    #[test]
+    fn for_loop() {
+        let src = r#"
+for (var i = 0; i < 5; i = i + 1) {
+    print i;
+}
+"#;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut vm = Vm::with_writers(&mut buf, io::stderr());
+        vm.tracing = true;
+        vm.interpret(src).unwrap();
+        assert_eq!(
+            std::str::from_utf8(&buf).unwrap(),
+            "0.0\n1.0\n2.0\n3.0\n4.0\n"
+        );
     }
 }
