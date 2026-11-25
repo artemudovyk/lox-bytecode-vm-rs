@@ -20,6 +20,7 @@ pub struct Compiler<'src> {
     chunk: Chunk,
     lexer: Lexer<'src>,
     in_class: CurrentClass<'src>,
+    in_var_decl: bool,
     cur_func: Option<&'src str>,
     panic_mode: bool,
     errors: Vec<CompileError>,
@@ -36,6 +37,7 @@ impl<'src> Compiler<'src> {
             chunk: Chunk::new(),
             lexer: Lexer::new(src),
             in_class: CurrentClass::None,
+            in_var_decl: false,
             cur_func: None,
             panic_mode: false,
             errors: Vec::new(),
@@ -103,6 +105,7 @@ impl<'src> Compiler<'src> {
                 }
                 TokenKind::Keyword(Keyword::Var) => {
                     self.lexer.advance(); // Consume `var` keyword
+                    self.in_var_decl = true;
                     let ident = self.expect_token(TokenKind::Ident, "Expect identifier.")?;
                     match self.lexer.peek().kind {
                         TokenKind::Eq => {
@@ -124,6 +127,7 @@ impl<'src> Compiler<'src> {
                     } else {
                         self.set_local(ident.lexeme)?;
                     }
+                    self.in_var_decl = false;
                     return Ok(Some(true));
                 }
                 TokenKind::Keyword(Keyword::Return) => {
@@ -708,42 +712,48 @@ impl<'src> Compiler<'src> {
     }
 
     fn set_local(&mut self, name: &'src str) -> Result<(), CompileError> {
-        if self.locals.len() >= 256 {
-            return Err(self.new_compile_error(CompileErrorKind::TooManyLocals));
-        }
-        // if self
-        //     .locals
-        //     .iter()
-        //     // Go backward and check all locals for up to scope of the potential local as all locals
-        //     // in the vec are in order.
-        //     .rev()
-        //     .take_while(|v| v.depth >= self.scope_depth)
-        //     .any(|local| local.name == name && local.depth == self.scope_depth)
-        // {
-        //     return Err(self.new_compile_error(CompileErrorKind::LocalRedeclarationsNotAllowed));
-        // }
+        if self.in_var_decl {
+            if self.locals.len() >= 256 {
+                return Err(self.new_compile_error(CompileErrorKind::TooManyLocals));
+            }
+            if self
+                .locals
+                .iter()
+                // Go backward and check all locals for up to scope of the potential local as all locals
+                // in the vec are in order.
+                .rev()
+                .take_while(|v| v.depth >= self.scope_depth)
+                .any(|local| local.name == name && local.depth == self.scope_depth)
+            {
+                return Err(self.new_compile_error(CompileErrorKind::LocalRedeclarationsNotAllowed));
+            }
 
-        if let Some((idx, _local)) = self
-            .locals
-            .iter()
-            // Go backward and check all locals for up to scope of the potential local as all locals
-            // in the vec are in order.
-            .enumerate()
-            .rev()
-            .find(|(_, v)| v.name == name)
-        {
-            self.emit(OpCode::SetLocal);
-            self.emit(idx as u8);
-        } else {
             self.locals.push(Local {
                 name,
                 depth: self.scope_depth,
             });
             self.emit(OpCode::SetLocal);
             self.emit((self.locals.len() - 1) as u8);
-        }
 
-        Ok(())
+            Ok(())
+        } else {
+            if let Some((idx, _local)) = self
+                .locals
+                .iter()
+                // Go backward and check all locals for up to scope of the potential local as all locals
+                // in the vec are in order.
+                .enumerate()
+                .rev()
+                .find(|(_, v)| v.name == name)
+            {
+                self.emit(OpCode::SetLocal);
+                self.emit(idx as u8);
+            } else {
+                return Err(self.new_compile_error(CompileErrorKind::UndeclaredLocal));
+            }
+
+            Ok(())
+        }
     }
 
     fn resolve_local(&self, name: &str) -> Option<u8> {
@@ -1025,8 +1035,10 @@ impl<'src> Compiler<'src> {
     // That way we do not report unnecessary errors that were most likely caused by the previous
     // error in the statement.
     fn sync_after_error(&mut self) {
+        self.in_var_decl = false;
+        self.panic_mode = false;
+
         if self.prev_lexeme() == Some(";") {
-            self.panic_mode = false;
             return;
         }
 
@@ -1043,14 +1055,12 @@ impl<'src> Compiler<'src> {
                 | TokenKind::Keyword(Keyword::While)
                 | TokenKind::Keyword(Keyword::Print)
                 | TokenKind::Keyword(Keyword::Return) => {
-                    self.panic_mode = false;
                     return;
                 }
                 // NOTE: end scope if the error was propagated while parsing some kind of block or
                 // for loop with the initializer
                 TokenKind::RightBrace => {
                     self.end_scope();
-                    self.panic_mode = false;
                     return;
                 }
                 _ => continue,
