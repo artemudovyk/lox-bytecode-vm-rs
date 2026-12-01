@@ -323,7 +323,9 @@ impl<W: Write, E: Write> Vm<W, E> {
                     self.move_cursor_n(2);
                 }
                 OpCode::GetLocal => {
-                    let local = &self.stack[self.frame().instr_offset(1) as usize];
+                    // It's important to access locals on the stack using the frame's slot offset.
+                    let local = &self.stack
+                        [self.frame().slot_offset + self.frame().instr_offset(1) as usize];
                     self.stack.push(local.clone());
                     self.move_cursor_n(2);
                 }
@@ -331,7 +333,8 @@ impl<W: Write, E: Write> Vm<W, E> {
                     let Some(val) = self.stack.last() else {
                         return Err(VmError::RuntimeError(RuntimeError::StackEmpty));
                     };
-                    let idx = self.frame().instr_offset(1) as usize;
+                    // It's important to access locals on the stack using the frame's slot offset.
+                    let idx = self.frame().slot_offset + self.frame().instr_offset(1) as usize;
                     self.stack[idx] = val.clone();
                     self.move_cursor_n(2);
                 }
