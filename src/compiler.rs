@@ -10,6 +10,18 @@ pub fn compile(src: &str) -> Result<Function, Vec<CompileError>> {
     Ok(compiler.func)
 }
 
+#[allow(clippy::result_large_err)]
+fn compile_func_with_lexer<'src>(
+    lexer: Lexer<'src>,
+    func_name: &str,
+) -> Result<(Lexer<'src>, Function), (Lexer<'src>, Vec<CompileError>)> {
+    let mut compiler = Compiler::with_lexer(lexer, func_name);
+    match compiler.run() {
+        Ok(_) => Ok((compiler.lexer, compiler.func)),
+        Err(errs) => Err((compiler.lexer, errs)),
+    }
+}
+
 pub(crate) struct Local<'src> {
     name: &'src str,
     depth: usize,
@@ -47,6 +59,23 @@ impl<'src> Compiler<'src> {
             func_type: FuncType::Script,
             // chunk: Chunk::new(),
             lexer: Lexer::new(src),
+            in_class: CurrentClass::None,
+            in_var_decl: false,
+            cur_func: None,
+            panic_mode: false,
+            errors: Vec::new(),
+            scope_depth: 0,
+            // TODO: claim 0 stack slot for internal use later if needed
+            locals: Vec::new(),
+            locals_count: 0,
+        }
+    }
+
+    fn with_lexer(lexer: Lexer<'src>, func_name: &str) -> Self {
+        Self {
+            func: Function::new(func_name.to_owned(), 0),
+            func_type: FuncType::Function,
+            lexer,
             in_class: CurrentClass::None,
             in_var_decl: false,
             cur_func: None,
@@ -286,6 +315,23 @@ impl<'src> Compiler<'src> {
                     // }
                     // self.begin_scope();
                     // continue;
+                }
+                TokenKind::Keyword(Keyword::Fun) => {
+                    self.lexer.advance(); // step over `fun` keyword
+                    let func = self.parse_function()?;
+                    let func_name = func.name.clone();
+                    let idx = self.push_constant(Value::Function(func));
+                    self.emit(OpCode::Constant);
+                    self.emit(idx);
+                    if self.scope_depth == 0 {
+                        self.emit(OpCode::SetGlobal);
+                        let idx = self.push_constant(Value::Obj(Obj::String(func_name)));
+                        self.emit(idx);
+                    } else {
+                        todo!("Set locally scoped function")
+                    }
+                    return Ok(Some(true));
+                    // return Ok(Some(func));
                 }
                 // TokenKind::RightBrace => {
                 //     self.end_scope();
@@ -955,87 +1001,149 @@ impl<'src> Compiler<'src> {
         Ok(token)
     }
 
-    fn parse_block(&mut self) -> Result<Vec<Stmt<'src>>, CompileError> {
-        let mut statements = vec![];
-        loop {
-            match self.lexer.peek().kind {
-                TokenKind::RightBrace => {
-                    self.lexer.advance();
-                    break;
-                }
-                // TODO: not sure about that, but I'll leave it here for a time being
-                // need to think about a better way to check if block is properly closed
-                TokenKind::Eof => {
-                    // return Err(CompileError::UnclosedBlock {
-                    //     line: self.current_line(),
-                    // });
-                    todo!()
-                }
-                TokenKind::Comment => {
-                    self.lexer.advance();
-                }
-                // Treat all identifiers in the block as function declarations if we are inside the
-                // class declaration.
-                TokenKind::Ident if self.in_class.in_scope() && self.cur_func.is_none() => {
-                    statements.push(self.parse_function()?)
-                }
-                // _ => statements.push(
-                //     self.next_stmt()?
-                //         .expect("Statement is expected at this point"),
-                // ),
-                _ => todo!("Unhandled token kind while parsing block."),
-            }
-        }
-        Ok(statements)
-    }
+    // fn parse_block(&mut self) -> Result<Vec<Stmt<'src>>, CompileError> {
+    //     let mut statements = vec![];
+    //     loop {
+    //         match self.lexer.peek().kind {
+    //             TokenKind::RightBrace => {
+    //                 self.lexer.advance();
+    //                 break;
+    //             }
+    //             // TODO: not sure about that, but I'll leave it here for a time being
+    //             // need to think about a better way to check if block is properly closed
+    //             TokenKind::Eof => {
+    //                 // return Err(CompileError::UnclosedBlock {
+    //                 //     line: self.current_line(),
+    //                 // });
+    //                 todo!()
+    //             }
+    //             TokenKind::Comment => {
+    //                 self.lexer.advance();
+    //             }
+    //             // Treat all identifiers in the block as function declarations if we are inside the
+    //             // class declaration.
+    //             // TokenKind::Ident if self.in_class.in_scope() && self.cur_func.is_none() => {
+    //             //     statements.push(self.parse_function()?)
+    //             // }
+    //             // _ => statements.push(
+    //             //     self.next_stmt()?
+    //             //         .expect("Statement is expected at this point"),
+    //             // ),
+    //             _ => todo!("Unhandled token kind while parsing block."),
+    //         }
+    //     }
+    //     Ok(statements)
+    // }
 
-    fn parse_function(&mut self) -> Result<Stmt<'src>, CompileError> {
+    fn parse_function(&mut self) -> Result<Function, CompileError> {
         let ident = self
             .expect_token(TokenKind::Ident, "Expect identifier.")?
             .lexeme;
-        let prev_func = self.cur_func;
-        self.cur_func = Some(ident);
-        // TODO: why it fails in my last test?
         self.expect_token(TokenKind::LeftParen, "Expect a '('.")?;
-        let mut params = vec![];
-        while !matches!(self.lexer.peek().kind, TokenKind::RightParen) {
-            let t = self.lexer.next_token();
-            match t.kind {
-                TokenKind::Ident => {
-                    params.push(t.lexeme);
-                    if matches!(self.lexer.peek().kind, TokenKind::Ident) {
-                        // return Err(CompileError::MissingCommaBetweenParameters);
-                        todo!()
-                    }
-                }
-                TokenKind::Comma => continue,
-                _ => panic!("Unexpected token"),
-            }
-        }
+        // let mut params = vec![];
+        // while !matches!(self.lexer.peek().kind, TokenKind::RightParen) {
+        //     let t = self.lexer.next_token();
+        //     match t.kind {
+        //         TokenKind::Ident => {
+        //             params.push(t.lexeme);
+        //             if matches!(self.lexer.peek().kind, TokenKind::Ident) {
+        //                 // return Err(CompileError::MissingCommaBetweenParameters);
+        //                 todo!()
+        //             }
+        //         }
+        //         TokenKind::Comma => continue,
+        //         _ => panic!("Unexpected token"),
+        //     }
+        // }
         self.expect_token(TokenKind::RightParen, "Expect ')'.")?;
-        self.expect_token(TokenKind::LeftBrace, "Expect '{'.")?;
-        let body = self.parse_block()?;
-        if self.in_class.in_scope()
-            && self.cur_func.is_some_and(|f| f == "init")
-            && body.iter().any(|stmt| match stmt {
-                Stmt::Return(Some(Expr::Atom(Atom::Nil))) => false,
-                Stmt::Return(Some(_)) => true,
-                _ => false,
-            })
-        {
-            return Err(CompileError {
-                kind: CompileErrorKind::InvalidInitializerReturn,
-                line: self.current_line(),
-                lexeme: self.prev_lexeme().unwrap_or("<unknown>").to_owned(),
-            });
-        }
-        self.cur_func = prev_func;
-        Ok(Stmt::FunDecl {
+        let func = match compile_func_with_lexer(
+            // Give the lexer so that the the compiler of the nested function can continue from the
+            // current position and give back the updated one after it finishes.
+            std::mem::replace(&mut self.lexer, Lexer::new("")),
             ident,
-            parameters: params,
-            body,
-        })
+        ) {
+            Ok((lexer, func)) => {
+                // Take back the lexer
+                let _ = std::mem::replace(&mut self.lexer, lexer);
+                func
+            }
+            Err((lexer, mut errs)) => {
+                // Take back the lexer
+                let _ = std::mem::replace(&mut self.lexer, lexer);
+                let last = errs
+                    .pop()
+                    .expect("At least 1 error is guaranteed at this point.");
+                // Emit the rest of the errors.
+                for err in errs {
+                    self.error(err);
+                }
+                return Err(last);
+            }
+        };
+        // if self.in_class.in_scope()
+        //     && self.cur_func.is_some_and(|f| f == "init")
+        //     && body.iter().any(|stmt| match stmt {
+        //         Stmt::Return(Some(Expr::Atom(Atom::Nil))) => false,
+        //         Stmt::Return(Some(_)) => true,
+        //         _ => false,
+        //     })
+        // {
+        //     return Err(CompileError {
+        //         kind: CompileErrorKind::InvalidInitializerReturn,
+        //         line: self.current_line(),
+        //         lexeme: self.prev_lexeme().unwrap_or("<unknown>").to_owned(),
+        //     });
+        // }
+        Ok(func)
     }
+
+    // fn parse_function(&mut self) -> Result<Function, CompileError> {
+    //     let ident = self
+    //         .expect_token(TokenKind::Ident, "Expect identifier.")?
+    //         .lexeme;
+    //     let prev_func = self.cur_func;
+    //     self.cur_func = Some(ident);
+    //     // TODO: why it fails in my last test?
+    //     self.expect_token(TokenKind::LeftParen, "Expect a '('.")?;
+    //     let mut params = vec![];
+    //     while !matches!(self.lexer.peek().kind, TokenKind::RightParen) {
+    //         let t = self.lexer.next_token();
+    //         match t.kind {
+    //             TokenKind::Ident => {
+    //                 params.push(t.lexeme);
+    //                 if matches!(self.lexer.peek().kind, TokenKind::Ident) {
+    //                     // return Err(CompileError::MissingCommaBetweenParameters);
+    //                     todo!()
+    //                 }
+    //             }
+    //             TokenKind::Comma => continue,
+    //             _ => panic!("Unexpected token"),
+    //         }
+    //     }
+    //     self.expect_token(TokenKind::RightParen, "Expect ')'.")?;
+    //     self.expect_token(TokenKind::LeftBrace, "Expect '{'.")?;
+    //     let body = self.parse_block()?;
+    //     if self.in_class.in_scope()
+    //         && self.cur_func.is_some_and(|f| f == "init")
+    //         && body.iter().any(|stmt| match stmt {
+    //             Stmt::Return(Some(Expr::Atom(Atom::Nil))) => false,
+    //             Stmt::Return(Some(_)) => true,
+    //             _ => false,
+    //         })
+    //     {
+    //         return Err(CompileError {
+    //             kind: CompileErrorKind::InvalidInitializerReturn,
+    //             line: self.current_line(),
+    //             lexeme: self.prev_lexeme().unwrap_or("<unknown>").to_owned(),
+    //         });
+    //     }
+    //     self.cur_func = prev_func;
+    //     Ok(Stmt::FunDecl {
+    //         ident,
+    //         parameters: params,
+    //         body,
+    //     })
+    // }
 
     pub fn current_line(&self) -> usize {
         self.lexer.current_line()
@@ -2052,5 +2160,35 @@ for (var i = 0; i < 10; i = i + 1) {
         .strip_prefix("\n")
         .unwrap();
         assert_eq!(format!("{}", func.chunk), expected);
+    }
+
+    #[test]
+    fn func_declaration() {
+        let src = r#"
+fun foo() {
+    print "in foo";
+}
+"#;
+        // main chunk
+        let func = compile(src).unwrap();
+        let expected = r#"
+0000 5 OP_CONSTANT [0] <fun foo>
+0002 | OP_SET_GLOBAL "foo"
+"#
+        .strip_prefix("\n")
+        .unwrap();
+        assert_eq!(format!("{}", func.chunk), expected);
+
+        // foo() chunk
+        let expected_foo = r#"
+0000 3 OP_CONSTANT [0] "in foo"
+0002 | OP_PRINT
+"#
+        .strip_prefix("\n")
+        .unwrap();
+        let Value::Function(foo) = &func.chunk.constants[0] else {
+            panic!("Unexpected foo type");
+        };
+        assert_eq!(format!("{}", foo.chunk), expected_foo);
     }
 }
