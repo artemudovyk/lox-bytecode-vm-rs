@@ -17,7 +17,6 @@ pub struct Vm<W: Write = io::Stdout, E: Write = io::Stderr> {
     stack: Vec<Value>,
     // TODO: limit max frames
     frames: Vec<CallFrame>,
-    cur_frame: usize,
     writer: W,
     error_writer: E,
     globals: HashMap<String, Value>,
@@ -40,7 +39,6 @@ impl<W: Write, E: Write> Vm<W, E> {
             tracing: false,
             stack: Vec::with_capacity(Self::STACK_MAX),
             frames: Vec::new(),
-            cur_frame: 0,
             writer,
             error_writer,
             globals: HashMap::new(),
@@ -69,17 +67,18 @@ impl<W: Write, E: Write> Vm<W, E> {
     }
 
     fn frame(&self) -> &CallFrame {
-        &self.frames[self.cur_frame]
+        &self.frames[self.frames.len() - 1]
     }
 
     /// Current frame.
     fn frame_mut(&mut self) -> &mut CallFrame {
-        &mut self.frames[self.cur_frame]
+        let idx = self.frames.len() - 1;
+        &mut self.frames[idx]
     }
 
     /// Current chunk.
     fn chunk(&self) -> &Chunk {
-        &self.frames[self.cur_frame].func.chunk
+        &self.frames[self.frames.len() - 1].func.chunk
     }
 
     fn interpret_cur_frame(&mut self) -> Result<(), VmError> {
