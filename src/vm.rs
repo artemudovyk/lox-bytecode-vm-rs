@@ -6,15 +6,18 @@ use std::{
 use crate::{
     Chunk, OpCode,
     compiler::{CompileError, compile},
-    value::{Obj, Value},
+    value::{Function, Obj, Value},
 };
 
 pub struct Vm<W: Write = io::Stdout, E: Write = io::Stderr> {
     // chunk: Option<Chunk>,
     // src: &'src str,
-    cursor: *const u8,
+    // cursor: *const u8,
     tracing: bool,
     stack: Vec<Value>,
+    // TODO: limit max frames
+    frames: Vec<CallFrame>,
+    cur_frame: usize,
     writer: W,
     error_writer: E,
     globals: HashMap<String, Value>,
@@ -33,9 +36,11 @@ impl<W: Write, E: Write> Vm<W, E> {
         Self {
             // chunk: None,
             // src: "",
-            cursor: std::ptr::null(),
+            // cursor: std::ptr::null(),
             tracing: false,
             stack: Vec::with_capacity(Self::STACK_MAX),
+            frames: Vec::new(),
+            cur_frame: 0,
             writer,
             error_writer,
             globals: HashMap::new(),
@@ -47,7 +52,7 @@ impl<W: Write, E: Write> Vm<W, E> {
     }
 
     pub fn interpret(&mut self, src: &str) -> Result<(), VmError> {
-        let chunk = match compile(src) {
+        let func = match compile(src) {
             Ok(v) => v,
             Err(errors) => {
                 for error in &errors {
@@ -56,322 +61,363 @@ impl<W: Write, E: Write> Vm<W, E> {
                 return Err(VmError::CompileErrors(errors));
             }
         };
-        chunk.disassemble("chunk");
-        self.interpret_chunk(chunk)?;
+        func.chunk.disassemble("chunk");
+        self.stack.push(Value::Nil);
+        self.frames.push(CallFrame::new(func, 0));
+        self.interpret_cur_frame()?;
         Ok(())
     }
 
-    fn interpret_chunk(&mut self, chunk: Chunk) -> Result<(), VmError> {
-        if chunk.code.is_empty() {
+    fn frame(&self) -> &CallFrame {
+        &self.frames[self.cur_frame]
+    }
+
+    /// Current frame.
+    fn frame_mut(&mut self) -> &mut CallFrame {
+        &mut self.frames[self.cur_frame]
+    }
+
+    /// Current chunk.
+    fn chunk(&self) -> &Chunk {
+        &self.frames[self.cur_frame].func.chunk
+    }
+
+    fn interpret_cur_frame(&mut self) -> Result<(), VmError> {
+        if self.chunk().code.is_empty() {
             todo!("Return error that the chunk bytecode vec is empty");
         }
 
-        unsafe {
-            self.cursor = &chunk.code[0] as *const u8;
-            let last = &chunk.code[chunk.code.len() - 1] as *const u8;
-
-            while last.offset_from(self.cursor) >= 0 {
-                if self.tracing {
-                    print!("          [");
-                    for val in &self.stack {
-                        print!(" {} ", val);
-                    }
-                    println!("]");
-                    let start = chunk.code.as_ptr();
-                    chunk.disassemble_instruction(
-                        // Pointer math to calculate offset from the start of the vec to cursor to reuse
-                        // existing `Chunk::disassemble_instruction()` method.
-                        &mut ((self.cursor.offset_from(start)) as usize),
-                    );
+        while self
+            .chunk()
+            .code
+            .len()
+            // Avoids panic when overflowing.
+            .checked_sub(self.frame().ip)
+            .is_some_and(|n| n > 0)
+        {
+            if self.tracing {
+                print!("          [");
+                for val in &self.stack {
+                    print!(" {} ", val);
                 }
-                match OpCode::try_from(*self.cursor)
-                    .map_err(|_| RuntimeError::Other("Unknown OpCode.".to_owned()))?
-                {
-                    OpCode::Constant => {
-                        self.stack
-                            .push(chunk.constants[*self.cursor.offset(1) as usize].clone());
-                        self.move_cursor_n(2);
-                    }
-                    OpCode::True => {
-                        self.stack.push(Value::Bool(true));
-                        self.move_cursor();
-                    }
-                    OpCode::False => {
-                        self.stack.push(Value::Bool(false));
-                        self.move_cursor();
-                    }
-                    OpCode::Nil => {
-                        self.stack.push(Value::Nil);
-                        self.move_cursor();
-                    }
-                    OpCode::Negate => {
-                        let val = match self.stack.pop() {
-                            Some(v) => (-v)?,
-                            None => {
-                                return Err(VmError::RuntimeError(RuntimeError::Other(
-                                    "No value on the stack".to_owned(),
-                                )));
-                            }
-                        };
-                        self.stack.push(val);
-                        self.move_cursor();
-                    }
-                    OpCode::Add => {
-                        // NOTE: we pop values in a backwards order, so we assign the first pop to
-                        // v2 instead of v1. Same for all other binary operators.
-                        let Some(v2) = self.stack.pop() else {
+                println!("]");
+                // let start = self.chunk().code.as_ptr();
+                self.chunk().disassemble_instruction(
+                    // Pointer math to calculate offset from the start of the vec to cursor to reuse
+                    // existing `Chunk::disassemble_instruction()` method.
+                    // &mut (dbg!(self.frame().ip.offset_from(start)) as usize),
+                    &mut self.frame().ip.clone(),
+                );
+            }
+            match OpCode::try_from(self.frame_mut().instr())
+                .map_err(|_| RuntimeError::Other("Unknown OpCode.".to_owned()))?
+            {
+                OpCode::Constant => {
+                    self.stack.push(
+                        self.chunk().constants[self.frame().instr_offset(1) as usize].clone(),
+                    );
+                    self.move_cursor_n(2);
+                }
+                OpCode::True => {
+                    self.stack.push(Value::Bool(true));
+                    self.move_cursor();
+                }
+                OpCode::False => {
+                    self.stack.push(Value::Bool(false));
+                    self.move_cursor();
+                }
+                OpCode::Nil => {
+                    self.stack.push(Value::Nil);
+                    self.move_cursor();
+                }
+                OpCode::Negate => {
+                    let val = match self.stack.pop() {
+                        Some(v) => (-v)?,
+                        None => {
                             return Err(VmError::RuntimeError(RuntimeError::Other(
                                 "No value on the stack".to_owned(),
                             )));
-                        };
-                        let Some(v1) = self.stack.pop() else {
-                            return Err(VmError::RuntimeError(RuntimeError::Other(
-                                "No value on the stack".to_owned(),
-                            )));
-                        };
-                        self.stack.push((v1 + v2)?);
-                        self.move_cursor();
-                    }
-                    OpCode::Sub => {
-                        let Some(v2) = self.stack.pop() else {
-                            return Err(VmError::RuntimeError(RuntimeError::Other(
-                                "No value on the stack".to_owned(),
-                            )));
-                        };
-                        let Some(v1) = self.stack.pop() else {
-                            return Err(VmError::RuntimeError(RuntimeError::Other(
-                                "No value on the stack".to_owned(),
-                            )));
-                        };
-                        self.stack.push((v1 - v2)?);
-                        self.move_cursor();
-                    }
-                    OpCode::Mult => {
-                        let Some(v2) = self.stack.pop() else {
-                            return Err(VmError::RuntimeError(RuntimeError::Other(
-                                "No value on the stack".to_owned(),
-                            )));
-                        };
-                        let Some(v1) = self.stack.pop() else {
-                            return Err(VmError::RuntimeError(RuntimeError::Other(
-                                "No value on the stack".to_owned(),
-                            )));
-                        };
-                        self.stack.push((v1 * v2)?);
-                        self.move_cursor();
-                    }
-                    OpCode::Div => {
-                        let Some(v2) = self.stack.pop() else {
-                            return Err(VmError::RuntimeError(RuntimeError::Other(
-                                "No value on the stack".to_owned(),
-                            )));
-                        };
-                        let Some(v1) = self.stack.pop() else {
-                            return Err(VmError::RuntimeError(RuntimeError::Other(
-                                "No value on the stack".to_owned(),
-                            )));
-                        };
-                        self.stack.push((v1 / v2)?);
-                        self.move_cursor();
-                    }
-                    OpCode::Not => {
-                        let Some(v) = self.stack.pop() else {
-                            return Err(VmError::RuntimeError(RuntimeError::Other(
-                                "No value on the stack".to_owned(),
-                            )));
-                        };
-                        self.stack.push(!v);
-                        self.move_cursor();
-                    }
-                    OpCode::Equal => {
-                        let Some(v2) = self.stack.pop() else {
-                            return Err(VmError::RuntimeError(RuntimeError::Other(
-                                "No value on the stack".to_owned(),
-                            )));
-                        };
-                        let Some(v1) = self.stack.pop() else {
-                            return Err(VmError::RuntimeError(RuntimeError::Other(
-                                "No value on the stack".to_owned(),
-                            )));
-                        };
-                        self.stack.push(Value::Bool(v1 == v2));
-                        self.move_cursor();
-                    }
-                    OpCode::Greater => {
-                        let Some(v2) = self.stack.pop() else {
-                            return Err(VmError::RuntimeError(RuntimeError::Other(
-                                "No value on the stack".to_owned(),
-                            )));
-                        };
-                        let Some(v1) = self.stack.pop() else {
-                            return Err(VmError::RuntimeError(RuntimeError::Other(
-                                "No value on the stack".to_owned(),
-                            )));
-                        };
-                        self.stack.push(Value::Bool(v1 > v2));
-                        self.move_cursor();
-                    }
-                    OpCode::Less => {
-                        let Some(v2) = self.stack.pop() else {
-                            return Err(VmError::RuntimeError(RuntimeError::Other(
-                                "No value on the stack".to_owned(),
-                            )));
-                        };
-                        let Some(v1) = self.stack.pop() else {
-                            return Err(VmError::RuntimeError(RuntimeError::Other(
-                                "No value on the stack".to_owned(),
-                            )));
-                        };
-                        self.stack.push(Value::Bool(v1 < v2));
-                        self.move_cursor();
-                    }
-                    OpCode::Return => {
-                        match self.stack.pop() {
-                            Some(v) => println!("return {v}"),
-                            None => println!("return nil"),
                         }
-                        return Ok(());
+                    };
+                    self.stack.push(val);
+                    self.move_cursor();
+                }
+                OpCode::Add => {
+                    // NOTE: we pop values in a backwards order, so we assign the first pop to
+                    // v2 instead of v1. Same for all other binary operators.
+                    let Some(v2) = self.stack.pop() else {
+                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                            "No value on the stack".to_owned(),
+                        )));
+                    };
+                    let Some(v1) = self.stack.pop() else {
+                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                            "No value on the stack".to_owned(),
+                        )));
+                    };
+                    self.stack.push((v1 + v2)?);
+                    self.move_cursor();
+                }
+                OpCode::Sub => {
+                    let Some(v2) = self.stack.pop() else {
+                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                            "No value on the stack".to_owned(),
+                        )));
+                    };
+                    let Some(v1) = self.stack.pop() else {
+                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                            "No value on the stack".to_owned(),
+                        )));
+                    };
+                    self.stack.push((v1 - v2)?);
+                    self.move_cursor();
+                }
+                OpCode::Mult => {
+                    let Some(v2) = self.stack.pop() else {
+                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                            "No value on the stack".to_owned(),
+                        )));
+                    };
+                    let Some(v1) = self.stack.pop() else {
+                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                            "No value on the stack".to_owned(),
+                        )));
+                    };
+                    self.stack.push((v1 * v2)?);
+                    self.move_cursor();
+                }
+                OpCode::Div => {
+                    let Some(v2) = self.stack.pop() else {
+                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                            "No value on the stack".to_owned(),
+                        )));
+                    };
+                    let Some(v1) = self.stack.pop() else {
+                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                            "No value on the stack".to_owned(),
+                        )));
+                    };
+                    self.stack.push((v1 / v2)?);
+                    self.move_cursor();
+                }
+                OpCode::Not => {
+                    let Some(v) = self.stack.pop() else {
+                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                            "No value on the stack".to_owned(),
+                        )));
+                    };
+                    self.stack.push(!v);
+                    self.move_cursor();
+                }
+                OpCode::Equal => {
+                    let Some(v2) = self.stack.pop() else {
+                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                            "No value on the stack".to_owned(),
+                        )));
+                    };
+                    let Some(v1) = self.stack.pop() else {
+                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                            "No value on the stack".to_owned(),
+                        )));
+                    };
+                    self.stack.push(Value::Bool(v1 == v2));
+                    self.move_cursor();
+                }
+                OpCode::Greater => {
+                    let Some(v2) = self.stack.pop() else {
+                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                            "No value on the stack".to_owned(),
+                        )));
+                    };
+                    let Some(v1) = self.stack.pop() else {
+                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                            "No value on the stack".to_owned(),
+                        )));
+                    };
+                    self.stack.push(Value::Bool(v1 > v2));
+                    self.move_cursor();
+                }
+                OpCode::Less => {
+                    let Some(v2) = self.stack.pop() else {
+                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                            "No value on the stack".to_owned(),
+                        )));
+                    };
+                    let Some(v1) = self.stack.pop() else {
+                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                            "No value on the stack".to_owned(),
+                        )));
+                    };
+                    self.stack.push(Value::Bool(v1 < v2));
+                    self.move_cursor();
+                }
+                OpCode::Return => {
+                    match self.stack.pop() {
+                        Some(v) => println!("return {v}"),
+                        None => println!("return nil"),
                     }
-                    OpCode::Print => {
-                        match self.stack.pop() {
-                            Some(v) => writeln!(self.writer, "{}", v)?,
-                            None => writeln!(self.error_writer, "Nothing on the stack.")?,
-                        }
-                        self.move_cursor();
+                    return Ok(());
+                }
+                OpCode::Print => {
+                    match self.stack.pop() {
+                        Some(v) => writeln!(self.writer, "{}", v)?,
+                        None => writeln!(self.error_writer, "Nothing on the stack.")?,
                     }
-                    OpCode::Pop => {
-                        self.stack.pop();
-                        self.move_cursor();
-                    }
-                    OpCode::DefineGlobal => {
-                        let Some(value) = self.stack.pop() else {
+                    self.move_cursor();
+                }
+                OpCode::Pop => {
+                    self.stack.pop();
+                    self.move_cursor();
+                }
+                OpCode::DefineGlobal => {
+                    let Some(value) = self.stack.pop() else {
+                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                            "No value on the stack".to_owned(),
+                        )));
+                    };
+                    let Value::Obj(Obj::String(ident)) =
+                        self.chunk().constants[self.frame().instr_offset(1) as usize].clone()
+                    else {
+                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                            "Unexpected identifier type".to_owned(),
+                        )));
+                    };
+                    self.globals.insert(ident, value);
+                    self.move_cursor_n(2);
+                }
+                OpCode::GetGlobal => {
+                    let Value::Obj(Obj::String(ident)) =
+                        self.chunk().constants[self.frame().instr_offset(1) as usize].clone()
+                    else {
+                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                            "Unexpected identifier type".to_owned(),
+                        )));
+                    };
+                    let Some(value) = self.globals.get(&ident) else {
+                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                            "No global variable with this identifier.".to_owned(),
+                        )));
+                    };
+                    self.stack.push(value.clone());
+                    self.move_cursor_n(2)
+                }
+                OpCode::SetGlobal => {
+                    let &Value::Obj(Obj::String(ref ident)) =
+                        &self.chunk().constants[self.frame().instr_offset(1) as usize]
+                    else {
+                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                            "Unexpected identifier type".to_owned(),
+                        )));
+                    };
+                    let Some(value) = self.stack.last() else {
+                        return Err(VmError::RuntimeError(RuntimeError::StackEmpty));
+                    };
+                    match self.globals.insert(ident.clone(), value.clone()) {
+                        Some(_) => {}
+                        None => {
                             return Err(VmError::RuntimeError(RuntimeError::Other(
-                                "No value on the stack".to_owned(),
+                                "Assigning an unknown variable.".to_owned(),
                             )));
-                        };
-                        let Value::Obj(Obj::String(ident)) =
-                            chunk.constants[*self.cursor.offset(1) as usize].clone()
-                        else {
-                            return Err(VmError::RuntimeError(RuntimeError::Other(
-                                "Unexpected identifier type".to_owned(),
-                            )));
-                        };
-                        self.globals.insert(ident, value);
-                        self.move_cursor_n(2);
-                    }
-                    OpCode::GetGlobal => {
-                        let Value::Obj(Obj::String(ident)) =
-                            chunk.constants[*self.cursor.offset(1) as usize].clone()
-                        else {
-                            return Err(VmError::RuntimeError(RuntimeError::Other(
-                                "Unexpected identifier type".to_owned(),
-                            )));
-                        };
-                        let Some(value) = self.globals.get(&ident) else {
-                            return Err(VmError::RuntimeError(RuntimeError::Other(
-                                "No global variable with this identifier.".to_owned(),
-                            )));
-                        };
-                        self.stack.push(value.clone());
-                        self.move_cursor_n(2)
-                    }
-                    OpCode::SetGlobal => {
-                        let &Value::Obj(Obj::String(ref ident)) =
-                            &chunk.constants[*self.cursor.offset(1) as usize]
-                        else {
-                            return Err(VmError::RuntimeError(RuntimeError::Other(
-                                "Unexpected identifier type".to_owned(),
-                            )));
-                        };
-                        let Some(value) = self.stack.last() else {
-                            return Err(VmError::RuntimeError(RuntimeError::StackEmpty));
-                        };
-                        match self.globals.insert(ident.clone(), value.clone()) {
-                            Some(_) => {}
-                            None => {
-                                return Err(VmError::RuntimeError(RuntimeError::Other(
-                                    "Assigning an unknown variable.".to_owned(),
-                                )));
-                            }
-                        }
-                        self.move_cursor_n(2);
-                    }
-                    OpCode::GetLocal => {
-                        let local = &self.stack[*self.cursor.offset(1) as usize];
-                        self.stack.push(local.clone());
-                        self.move_cursor_n(2);
-                    }
-                    OpCode::SetLocal => {
-                        let Some(val) = self.stack.last() else {
-                            return Err(VmError::RuntimeError(RuntimeError::StackEmpty));
-                        };
-                        self.stack[*self.cursor.offset(1) as usize] = val.clone();
-                        self.move_cursor_n(2);
-                    }
-                    OpCode::JumpIfFalse => {
-                        let cond = match self.stack.last() {
-                            Some(Value::Bool(cond)) => cond,
-                            None => return Err(VmError::RuntimeError(RuntimeError::StackEmpty)),
-                            Some(other) => {
-                                return Err(VmError::RuntimeError(RuntimeError::Other(format!(
-                                    "Unexpected condition value on the stack. Expected bool, got {}",
-                                    other
-                                ))));
-                            }
-                        };
-                        if !cond {
-                            let b1 = *self.cursor.offset(1);
-                            let b2 = *self.cursor.offset(2);
-                            let jump_count = u16::from_be_bytes([b1, b2]);
-                            // `+2` to jump over the jump count and op code itself
-                            self.move_cursor_n(jump_count as usize + 3);
-                        } else {
-                            // Jump over op code and jump count 2-bytes short value
-                            self.move_cursor_n(3)
                         }
                     }
-                    OpCode::Jump => {
-                        let b1 = *self.cursor.offset(1);
-                        let b2 = *self.cursor.offset(2);
+                    self.move_cursor_n(2);
+                }
+                OpCode::GetLocal => {
+                    let local = &self.stack[self.frame().instr_offset(1) as usize];
+                    self.stack.push(local.clone());
+                    self.move_cursor_n(2);
+                }
+                OpCode::SetLocal => {
+                    let Some(val) = self.stack.last() else {
+                        return Err(VmError::RuntimeError(RuntimeError::StackEmpty));
+                    };
+                    let idx = self.frame().instr_offset(1) as usize;
+                    self.stack[idx] = val.clone();
+                    self.move_cursor_n(2);
+                }
+                OpCode::JumpIfFalse => {
+                    let cond = match self.stack.last() {
+                        Some(Value::Bool(cond)) => cond,
+                        None => return Err(VmError::RuntimeError(RuntimeError::StackEmpty)),
+                        Some(other) => {
+                            return Err(VmError::RuntimeError(RuntimeError::Other(format!(
+                                "Unexpected condition value on the stack. Expected bool, got {}",
+                                other
+                            ))));
+                        }
+                    };
+                    if !cond {
+                        let b1 = self.frame().instr_offset(1);
+                        let b2 = self.frame().instr_offset(2);
                         let jump_count = u16::from_be_bytes([b1, b2]);
-                        // `+ 2` to jump over the jump count itself
+                        // `+2` to jump over the jump count and op code itself
                         self.move_cursor_n(jump_count as usize + 3);
+                    } else {
+                        // Jump over op code and jump count 2-bytes short value
+                        self.move_cursor_n(3)
                     }
-                    OpCode::Loop => {
-                        let b1 = *self.cursor.offset(1);
-                        let b2 = *self.cursor.offset(2);
-                        let jump_count = u16::from_be_bytes([b1, b2]);
-                        self.back_cursor_n(jump_count as usize);
-                    }
+                }
+                OpCode::Jump => {
+                    let b1 = self.frame().instr_offset(1);
+                    let b2 = self.frame().instr_offset(2);
+                    let jump_count = u16::from_be_bytes([b1, b2]);
+                    // `+ 2` to jump over the jump count itself
+                    self.move_cursor_n(jump_count as usize + 3);
+                }
+                OpCode::Loop => {
+                    let b1 = self.frame().instr_offset(1);
+                    let b2 = self.frame().instr_offset(2);
+                    let jump_count = u16::from_be_bytes([b1, b2]);
+                    self.back_cursor_n(jump_count as usize);
                 }
             }
-
-            Ok(())
         }
+
+        Ok(())
     }
 
     fn move_cursor(&mut self) {
-        unsafe {
-            self.cursor = self.cursor.add(1);
-        }
+        self.frame_mut().ip += 1;
     }
 
     fn move_cursor_n(&mut self, n: usize) {
-        unsafe {
-            self.cursor = self.cursor.add(n);
-        }
+        self.frame_mut().ip += n;
     }
 
     fn back_cursor_n(&mut self, n: usize) {
-        unsafe {
-            self.cursor = self.cursor.sub(n);
-        }
+        self.frame_mut().ip -= n;
     }
 }
 
 impl Default for Vm<io::Stdout> {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+struct CallFrame {
+    func: Function,
+    /// Instruction index into func.chunk.code
+    ip: usize,
+    /// Stack offset where call frame's locals begin.
+    slot_offset: usize,
+}
+
+impl CallFrame {
+    fn new(func: Function, slot_offset: usize) -> Self {
+        Self {
+            func,
+            ip: 0,
+            slot_offset,
+        }
+    }
+
+    fn instr(&self) -> u8 {
+        self.func.chunk.code[self.ip]
+    }
+
+    fn instr_offset(&self, n: usize) -> u8 {
+        self.func.chunk.code[self.ip + n]
     }
 }
 

@@ -1,13 +1,13 @@
 use crate::{
     Chunk, OpCode,
     lexer::{Keyword, Lexer, Literal, Token, TokenKind},
-    value::{Obj, Value},
+    value::{Function, Obj, Value},
 };
 
-pub fn compile(src: &str) -> Result<Chunk, Vec<CompileError>> {
+pub fn compile(src: &str) -> Result<Function, Vec<CompileError>> {
     let mut compiler = Compiler::new(src);
     compiler.run()?;
-    Ok(compiler.chunk)
+    Ok(compiler.func)
 }
 
 pub(crate) struct Local<'src> {
@@ -15,9 +15,18 @@ pub(crate) struct Local<'src> {
     depth: usize,
 }
 
+enum FuncType {
+    /// Represents an implicit "main" function the global scope is wrapped in.
+    Script,
+    /// Any explicit function in the code.
+    Function,
+}
+
 #[allow(dead_code)]
 pub struct Compiler<'src> {
-    chunk: Chunk,
+    func: Function,
+    func_type: FuncType,
+    // chunk: Chunk,
     lexer: Lexer<'src>,
     in_class: CurrentClass<'src>,
     in_var_decl: bool,
@@ -34,7 +43,9 @@ pub struct Compiler<'src> {
 impl<'src> Compiler<'src> {
     pub fn new(src: &'src str) -> Self {
         Self {
-            chunk: Chunk::new(),
+            func: Function::new("main".to_owned(), 0),
+            func_type: FuncType::Script,
+            // chunk: Chunk::new(),
             lexer: Lexer::new(src),
             in_class: CurrentClass::None,
             in_var_decl: false,
@@ -42,6 +53,7 @@ impl<'src> Compiler<'src> {
             panic_mode: false,
             errors: Vec::new(),
             scope_depth: 0,
+            // TODO: claim 0 stack slot for internal use later if needed
             locals: Vec::new(),
             locals_count: 0,
         }
@@ -349,16 +361,16 @@ impl<'src> Compiler<'src> {
     }
 
     fn emit<T: Into<u8>>(&mut self, code: T) {
-        self.chunk.push(code.into(), self.lexer.current_line());
+        self.func.chunk.push(code.into(), self.lexer.current_line());
     }
 
     /// Returns an index of the pushed constant.
     fn push_constant(&mut self, val: Value) -> u8 {
-        self.chunk.push_constant(val)
+        self.func.chunk.push_constant(val)
     }
 
     fn emit_constant(&mut self, val: Value) {
-        let idx = self.chunk.push_constant(val);
+        let idx = self.func.chunk.push_constant(val);
         self.emit(OpCode::Constant);
         self.emit(idx);
     }
@@ -1086,29 +1098,29 @@ impl<'src> Compiler<'src> {
         self.emit(0);
         self.emit(initial);
 
-        self.chunk.code.len() - 2
+        self.func.chunk.code.len() - 2
     }
 
     /// `start` - start of the short (2-byte) value that represents a jump value that will be
     /// modified.
     fn patch_jump(&mut self, start: usize) {
-        let len = self.chunk.code.len() - start - 2;
+        let len = self.func.chunk.code.len() - start - 2;
         if len > u16::MAX as usize {
             panic!("Can't jump that long.")
         }
         let [b1, b2] = (len as u16).to_be_bytes();
-        self.chunk.code[start] = b1;
-        self.chunk.code[start + 1] = b2;
+        self.func.chunk.code[start] = b1;
+        self.func.chunk.code[start + 1] = b2;
     }
 
     fn init_loop(&mut self) -> usize {
-        self.chunk.code.len()
+        self.func.chunk.code.len()
     }
 
     /// `start` - start of the short (2-byte) value that represents a jump value that will be
     /// modified.
     fn emit_loop(&mut self, start: usize) {
-        let len = self.chunk.code.len() - start;
+        let len = self.func.chunk.code.len() - start;
         if len > u16::MAX as usize {
             panic!("Can't jump that long.")
         }
@@ -1423,7 +1435,7 @@ mod tests {
     #[test]
     fn compiles_simple_expression() {
         let src = "1 + 2;";
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1432,7 +1444,7 @@ mod tests {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
@@ -1441,7 +1453,7 @@ mod tests {
 1 + 2;
 3 - 4;
         "#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         // TODO: this bytecode needs to split statements
         let expected = r#"
 0000 2 OP_CONSTANT [0] 1.0
@@ -1455,7 +1467,7 @@ mod tests {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
@@ -1463,7 +1475,7 @@ mod tests {
         let src = r#"-1;
 10 - 5;
         "#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         // TODO: this bytecode needs to split statements
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
@@ -1476,13 +1488,13 @@ mod tests {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
     fn multiple_operations_in_expression() {
         let src = r#"1 + 2 + 3 - 4;"#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1495,13 +1507,13 @@ mod tests {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
     fn lower_precedence_op_before_higher_precedence() {
         let src = r#"1 + 2 * 3;"#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1512,13 +1524,13 @@ mod tests {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
     fn grouping_takes_precedence() {
         let src = r#"(1 + 2) * 3;"#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1529,13 +1541,13 @@ mod tests {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
     fn division() {
         let src = r#"4 / 2;"#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 4.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1544,13 +1556,13 @@ mod tests {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
     fn return_statement() {
         let src = r#"return 1 + 2;"#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1559,49 +1571,49 @@ mod tests {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
     fn return_bool() {
         let src = r#"return false;"#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_FALSE
 0001 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
 
         let src = r#"return true;"#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_TRUE
 0001 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
     fn return_nil() {
         let src = r#"return nil;"#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_NIL
 0001 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
     fn not() {
         let src = r#"return !true;"#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_TRUE
 0001 | OP_NOT
@@ -1609,13 +1621,13 @@ mod tests {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
     fn eq() {
         let src = r#"return true == false;"#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_TRUE
 0001 | OP_FALSE
@@ -1624,13 +1636,13 @@ mod tests {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
     fn not_eq() {
         let src = r#"return true != false;"#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_TRUE
 0001 | OP_FALSE
@@ -1640,13 +1652,13 @@ mod tests {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
     fn greater() {
         let src = r#"return 1 > 2;"#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1655,13 +1667,13 @@ mod tests {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
     fn greater_eq() {
         let src = r#"return 1 >= 2;"#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1671,13 +1683,13 @@ mod tests {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
     fn less() {
         let src = r#"return 1 < 2;"#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1686,13 +1698,13 @@ mod tests {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
     fn less_eq() {
         let src = r#"return 1 <= 2;"#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1702,13 +1714,13 @@ mod tests {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
     fn combo_of_arithmetic_and_comparison_operators() {
         let src = r#"!(5 - 4 > 3 * 2 == !nil);"#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 5.0
 0002 | OP_CONSTANT [1] 4.0
@@ -1725,59 +1737,59 @@ mod tests {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
     fn string() {
         let src = r#"return "string";"#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] "string"
 0002 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
     fn print_stmt() {
         let src = r#"print "my-string";"#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] "my-string"
 0002 | OP_PRINT
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
     fn global_var_declaration_with_init_value() {
         let src = r#"var x = 1.0;"#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_DEFINE_GLOBAL "x"
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
     fn global_var_declaration_without_init_value() {
         let src = r#"var x;"#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_NIL
 0001 | OP_DEFINE_GLOBAL "x"
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
@@ -1786,7 +1798,7 @@ mod tests {
 var x;
 print x;
 "#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 2 OP_NIL
 0001 | OP_DEFINE_GLOBAL "x"
@@ -1795,7 +1807,7 @@ print x;
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
@@ -1804,7 +1816,7 @@ print x;
 var x;
 x = 1;
 "#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 2 OP_NIL
 0001 | OP_DEFINE_GLOBAL "x"
@@ -1814,7 +1826,7 @@ x = 1;
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
@@ -1826,7 +1838,7 @@ var a;
     var b;
 }
 "#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 2 OP_NIL
 0001 | OP_DEFINE_GLOBAL "a"
@@ -1836,7 +1848,7 @@ var a;
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
@@ -1848,7 +1860,7 @@ var a;
     var b = 1;
 }
 "#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 2 OP_NIL
 0001 | OP_DEFINE_GLOBAL "a"
@@ -1858,13 +1870,13 @@ var a;
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
     fn if_stmt() {
         let src = r#"if (true) print("condition was truthy");"#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_TRUE
 0001 | OP_JUMP_IF_FALSE 7
@@ -1876,7 +1888,7 @@ var a;
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
@@ -1887,7 +1899,7 @@ if (true) {
     print "second print";
 }
 "#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 2 OP_TRUE
 0001 | OP_JUMP_IF_FALSE 10
@@ -1901,7 +1913,7 @@ if (true) {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     // 0000 2 OP_TRUE
@@ -1931,7 +1943,7 @@ if (false) {
 }
 print "prints no matter what";
     "#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 2 OP_FALSE
 0001 | OP_JUMP_IF_FALSE 7
@@ -1947,13 +1959,13 @@ print "prints no matter what";
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
     fn and_operator() {
         let src = r#"false and true;"#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_FALSE
 0001 | OP_JUMP_IF_FALSE 2
@@ -1963,13 +1975,13 @@ print "prints no matter what";
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
     fn or_operator() {
         let src = r#"false or true;"#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_FALSE
 0001 | OP_JUMP_IF_FALSE 3
@@ -1980,7 +1992,7 @@ print "prints no matter what";
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
@@ -1990,7 +2002,7 @@ while (true) {
     print "infinite";
 }
         "#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
         let expected = r#"
 0000 2 OP_TRUE
 0001 | OP_JUMP_IF_FALSE 7
@@ -2002,7 +2014,7 @@ while (true) {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 
     #[test]
@@ -2012,7 +2024,7 @@ for (var i = 0; i < 10; i = i + 1) {
     print i;
 }
 "#;
-        let chunk = compile(src).unwrap();
+        let func = compile(src).unwrap();
 
         // NOTE: Got confused for a second why two OP_POP required at the end of the expected
         // bytecode. First is expected to pop the condition from the stack, but the next one is
@@ -2039,6 +2051,6 @@ for (var i = 0; i < 10; i = i + 1) {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", chunk), expected);
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 }

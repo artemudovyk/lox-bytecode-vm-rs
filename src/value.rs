@@ -3,13 +3,14 @@ use std::{
     ops::{Add, Div, Mul, Neg, Not, Sub},
 };
 
-use crate::vm::RuntimeError;
+use crate::{Chunk, vm::RuntimeError};
 
 #[derive(Debug, Clone)]
 pub enum Value {
     Number(f64),
     Bool(bool),
     Nil,
+    Function(Function),
     Obj(Obj),
 }
 
@@ -25,6 +26,7 @@ impl Display for Value {
             }
             Self::Bool(b) => write!(f, "{b}"),
             Self::Nil => write!(f, "nil"),
+            Self::Function(fun) => write!(f, "<fun {}>", fun.name),
             Self::Obj(obj) => match obj {
                 Obj::String(s) => write!(f, "\"{s}\""),
             },
@@ -122,4 +124,29 @@ impl Not for Value {
 #[derive(Debug, Clone)]
 pub enum Obj {
     String(String),
+}
+
+#[derive(Debug, Clone)]
+pub struct Function {
+    pub(crate) name: String,
+    // Number of arguments
+    #[allow(dead_code)]
+    pub(crate) arity: usize,
+    pub(crate) chunk: Chunk,
+}
+
+impl Function {
+    pub fn new(name: String, arity: usize) -> Self {
+        Self {
+            name,
+            arity,
+            chunk: Chunk::new(),
+        }
+    }
+}
+
+impl std::fmt::Display for Function {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "<fun {}>", self.name)
+    }
 }
