@@ -1,5 +1,7 @@
+use std::mem;
+
 use crate::{
-    Chunk, OpCode,
+    OpCode,
     lexer::{Keyword, Lexer, Literal, Token, TokenKind},
     value::{Function, Obj, Value},
 };
@@ -16,8 +18,8 @@ fn compile_func_with_lexer<'src>(
     func_name: &str,
 ) -> Result<(Lexer<'src>, Function), (Lexer<'src>, Vec<CompileError>)> {
     let mut compiler = Compiler::with_lexer(lexer, func_name);
-    match compiler.run() {
-        Ok(_) => Ok((compiler.lexer, compiler.func)),
+    match compiler.compile_func() {
+        Ok(f) => Ok((compiler.lexer, f)),
         Err(errs) => Err((compiler.lexer, errs)),
     }
 }
@@ -105,10 +107,58 @@ impl<'src> Compiler<'src> {
         }
 
         if !self.errors.is_empty() {
-            return Err(std::mem::take(&mut self.errors));
+            return Err(mem::take(&mut self.errors));
         }
 
         Ok(())
+    }
+
+    // TODO: hacky initial approach I did to include params parsing and emmiting them in the proper
+    // scope and chunk. Improve later after there are some tests around function calls.
+    #[allow(clippy::result_large_err)]
+    fn compile_func(&mut self) -> Result<Function, Vec<CompileError>> {
+        self.begin_scope();
+        let mut params = Vec::new();
+        if let Err(e) =
+            self.expect_token(TokenKind::LeftParen, "Expect a '(' after a function name.")
+        {
+            self.error(e);
+        }
+        while !matches!(self.lexer.peek().kind, TokenKind::RightParen) {
+            let t = self.lexer.next_token();
+            match t.kind {
+                TokenKind::Ident => {
+                    params.push(t.lexeme.to_owned());
+                    if matches!(self.lexer.peek().kind, TokenKind::Ident) {
+                        self.error(
+                            self.new_compile_error(CompileErrorKind::MissingCommaBetweenParameters),
+                        );
+                    }
+                }
+                TokenKind::Comma => continue,
+                _ => panic!("Unexpected token"),
+            }
+        }
+        if let Err(e) = self.expect_token(
+            TokenKind::RightParen,
+            "Expect a closing ')' after function parameters list.",
+        ) {
+            self.error(e);
+        }
+        if let Err(e) = self.expect_token(
+            TokenKind::LeftBrace,
+            "Expect a '{' to indicate function block start.",
+        ) {
+            self.error(e);
+        }
+        self.block();
+        self.end_scope();
+
+        if !self.errors.is_empty() {
+            return Err(mem::take(&mut self.errors));
+        }
+
+        Ok(mem::take(&mut self.func))
     }
 
     fn error(&mut self, e: CompileError) {
@@ -119,7 +169,7 @@ impl<'src> Compiler<'src> {
         self.errors.push(e);
     }
 
-    fn new_compile_error(&mut self, kind: CompileErrorKind) -> CompileError {
+    fn new_compile_error(&self, kind: CompileErrorKind) -> CompileError {
         CompileError {
             kind,
             line: self.current_line(),
@@ -127,8 +177,9 @@ impl<'src> Compiler<'src> {
         }
     }
 
-    // TODO: I forgot why do I even put a bool return here. Some legacy from tree-walker most likely
-    // - reevaluate.
+    // TODO: I forgot why did I even put a bool return here. Some legacy from tree-walker most likely
+    // - reevaluate. Something related to return value from the statement. And inner option to
+    // indicate end of file when None.
     //
     /// Returns Ok(None) when reached end of file.
     pub fn next_stmt(&mut self) -> Result<Option<bool>, CompileError> {
@@ -385,11 +436,15 @@ impl<'src> Compiler<'src> {
                     continue;
                 }
                 TokenKind::Eof => {
-                    if self.scope_depth > 0 {
-                        return Err(self.new_compile_error(CompileErrorKind::UnclosedBlock {
-                            line: self.current_line(),
-                        }));
-                    }
+                    // TODO: removed after functions couldn't parse properly because of the unclosed
+                    // scope until the run is finished because of how I've opened a scope while
+                    // parsing parameters. Reevaluate how to better implement it later.
+                    //
+                    // if self.scope_depth > 0 {
+                    //     return Err(self.new_compile_error(CompileErrorKind::UnclosedBlock {
+                    //         line: self.current_line(),
+                    //     }));
+                    // }
                     return Ok(None);
                 }
                 // Fallback to expression statement;
@@ -497,13 +552,18 @@ impl<'src> Compiler<'src> {
                             self.set_local(token.lexeme)?;
                         }
                         _ => {
-                            self.emit(OpCode::GetLocal);
-                            let Some(idx) = self.resolve_local(token.lexeme) else {
-                                return Err(
-                                    self.new_compile_error(CompileErrorKind::UndeclaredLocal)
-                                );
-                            };
-                            self.emit(idx);
+                            if let Some(local_idx) = self.resolve_local(token.lexeme) {
+                                self.emit(OpCode::GetLocal);
+                                self.emit(local_idx);
+                            } else {
+                                // Fallback to global
+                                self.emit(OpCode::GetGlobal);
+                                // PERF: wastes space if variable name already in the constant vec
+                                let global_idx = self.push_constant(Value::Obj(Obj::String(
+                                    token.lexeme.to_owned(),
+                                )));
+                                self.emit(global_idx);
+                            }
                         }
                     }
                 }
@@ -654,29 +714,31 @@ impl<'src> Compiler<'src> {
                         break;
                     }
                     self.lexer.advance();
-                    // if op == Op::Call {
-                    //     // let mut args = vec![lhs]; // function name should be the first vec member
-                    //     let mut args = vec![];
-                    //     while !matches!(self.lexer.peek().kind, TokenKind::RightParen) {
-                    //         args.push(self.next_expr()?);
-                    //         if matches!(self.lexer.peek().kind, TokenKind::Comma) {
-                    //             self.lexer.advance(); // step over comma
-                    //             continue;
-                    //         }
-                    //         if args.len() >= 255 {
-                    //             return Err(CompileError::TooManyArguments);
-                    //         }
-                    //     }
-                    //     self.lexer.advance(); // step over right paren
-                    //     // Expr::Cons(Op::Call, args);
-                    // };
-                    // TODO: emit op code for postfix op
-                    //
-                    // self.emit(op_code);
-                    // match op {
-                    //     Op::Call => todo!(),
-                    //     _ => unreachable!(),
-                    // }
+                    let mut args_n = 0;
+                    if op == Op::Call {
+                        while !matches!(self.lexer.peek().kind, TokenKind::RightParen) {
+                            self.emit_expr(0)?;
+                            args_n += 1;
+                            // Step over comma.
+                            if matches!(self.lexer.peek().kind, TokenKind::Comma) {
+                                self.lexer.advance();
+                                continue;
+                            }
+                            if args_n >= 255 {
+                                return Err(
+                                    self.new_compile_error(CompileErrorKind::TooManyArguments)
+                                );
+                            }
+                        }
+                        self.lexer.advance(); // step over right paren
+                    };
+                    match op {
+                        Op::Call => {
+                            self.emit(OpCode::Call);
+                            self.emit(args_n as u8);
+                        }
+                        _ => unreachable!("The OpCode is not a postfix operator."),
+                    }
                     // Continue to check the next operator
                     continue;
                 }
@@ -1039,37 +1101,19 @@ impl<'src> Compiler<'src> {
         let ident = self
             .expect_token(TokenKind::Ident, "Expect identifier.")?
             .lexeme;
-        self.expect_token(TokenKind::LeftParen, "Expect a '('.")?;
-        // let mut params = vec![];
-        // while !matches!(self.lexer.peek().kind, TokenKind::RightParen) {
-        //     let t = self.lexer.next_token();
-        //     match t.kind {
-        //         TokenKind::Ident => {
-        //             params.push(t.lexeme);
-        //             if matches!(self.lexer.peek().kind, TokenKind::Ident) {
-        //                 // return Err(CompileError::MissingCommaBetweenParameters);
-        //                 todo!()
-        //             }
-        //         }
-        //         TokenKind::Comma => continue,
-        //         _ => panic!("Unexpected token"),
-        //     }
-        // }
-        self.expect_token(TokenKind::RightParen, "Expect ')'.")?;
         let func = match compile_func_with_lexer(
             // Give the lexer so that the the compiler of the nested function can continue from the
             // current position and give back the updated one after it finishes.
-            std::mem::replace(&mut self.lexer, Lexer::new("")),
+            mem::replace(&mut self.lexer, Lexer::new("")),
             ident,
         ) {
             Ok((lexer, func)) => {
-                // Take back the lexer
-                let _ = std::mem::replace(&mut self.lexer, lexer);
+                self.lexer = lexer;
                 func
             }
             Err((lexer, mut errs)) => {
                 // Take back the lexer
-                let _ = std::mem::replace(&mut self.lexer, lexer);
+                self.lexer = lexer;
                 let last = errs
                     .pop()
                     .expect("At least 1 error is guaranteed at this point.");
@@ -1237,6 +1281,14 @@ impl<'src> Compiler<'src> {
         self.emit(b1);
         self.emit(b2);
     }
+
+    // fn emit_func_params(&mut self, params: Vec<String>) {
+    //     for param in params {
+    //         let idx = self.push_constant(Value::Obj(Obj::String(param)));
+    //         self.emit(OpCode::SetLocal);
+    //         self.emit(idx);
+    //     }
+    // }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -2172,7 +2224,7 @@ fun foo() {
         // main chunk
         let func = compile(src).unwrap();
         let expected = r#"
-0000 5 OP_CONSTANT [0] <fun foo>
+0000 4 OP_CONSTANT [0] <fun foo>
 0002 | OP_SET_GLOBAL "foo"
 "#
         .strip_prefix("\n")
@@ -2190,5 +2242,27 @@ fun foo() {
             panic!("Unexpected foo type");
         };
         assert_eq!(format!("{}", foo.chunk), expected_foo);
+    }
+
+    #[test]
+    fn func_call_without_parameters() {
+        let src = r#"
+fun foo() {
+    print "in foo";
+}
+
+foo();
+"#;
+        let func = compile(src).unwrap();
+        let expected = r#"
+0000 4 OP_CONSTANT [0] <fun foo>
+0002 | OP_SET_GLOBAL "foo"
+0004 6 OP_GET_GLOBAL "foo"
+0006 | OP_CALL 0
+0008 | OP_POP
+"#
+        .strip_prefix("\n")
+        .unwrap();
+        assert_eq!(format!("{}", func.chunk), expected);
     }
 }

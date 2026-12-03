@@ -145,6 +145,16 @@ impl Function {
     }
 }
 
+impl Default for Function {
+    fn default() -> Self {
+        Self {
+            name: "".to_owned(),
+            arity: 0,
+            chunk: Chunk::default(),
+        }
+    }
+}
+
 impl std::fmt::Display for Function {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "<fun {}>", self.name)

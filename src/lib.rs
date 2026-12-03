@@ -35,6 +35,7 @@ pub enum OpCode {
     JumpIfFalse,
     Jump,
     Loop,
+    Call,
 }
 
 impl TryFrom<u8> for OpCode {
@@ -66,6 +67,7 @@ impl TryFrom<u8> for OpCode {
             x if x == OpCode::JumpIfFalse as u8 => Ok(OpCode::JumpIfFalse),
             x if x == OpCode::Jump as u8 => Ok(OpCode::Jump),
             x if x == OpCode::Loop as u8 => Ok(OpCode::Loop),
+            x if x == OpCode::Call as u8 => Ok(OpCode::Call),
             _ => Err(()),
         }
     }
@@ -104,6 +106,7 @@ impl Display for OpCode {
             Self::JumpIfFalse => write!(f, "OP_JUMP_IF_FALSE"),
             Self::Jump => write!(f, "OP_JUMP"),
             Self::Loop => write!(f, "OP_LOOP"),
+            Self::Call => write!(f, "OP_CALL"),
         }
     }
 }
@@ -218,6 +221,11 @@ impl Chunk {
                     println!("{op:<16} {jump_count}");
                     *offset += 3;
                 }
+                OpCode::Call => {
+                    let args_n = self.code[*offset + 1];
+                    println!("{op:<16} {args_n}");
+                    *offset += 2;
+                }
                 _ => {
                     println!("{op}");
                     *offset += 1;
@@ -276,6 +284,11 @@ impl Display for Chunk {
                         let jump_count = u16::from_be_bytes([b1, b2]);
                         writeln!(f, "{op:<16} {jump_count}")?;
                         offset += 3;
+                    }
+                    OpCode::Call => {
+                        let args_n = self.code[offset + 1];
+                        writeln!(f, "{op:<16} {args_n}")?;
+                        offset += 2;
                     }
                     _ => {
                         writeln!(f, "{op}")?;
