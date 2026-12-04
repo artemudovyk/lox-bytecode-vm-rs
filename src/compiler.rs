@@ -67,8 +67,10 @@ impl<'src> Compiler<'src> {
             panic_mode: false,
             errors: Vec::new(),
             scope_depth: 0,
-            // TODO: claim 0 stack slot for internal use later if needed
-            locals: Vec::new(),
+            // First slot in the locals vec is pre-allocated for VM-purposes. Empty name of the
+            // local makes it impossible for the user to reference it.
+            // TODO: think about the other way to make the first slot to be occupied.
+            locals: vec![Local { name: "", depth: 0 }],
             locals_count: 0,
         }
     }
@@ -118,7 +120,6 @@ impl<'src> Compiler<'src> {
     #[allow(clippy::result_large_err)]
     fn compile_func(&mut self) -> Result<Function, Vec<CompileError>> {
         self.begin_scope();
-        let mut params = Vec::new();
         if let Err(e) =
             self.expect_token(TokenKind::LeftParen, "Expect a '(' after a function name.")
         {
@@ -128,7 +129,11 @@ impl<'src> Compiler<'src> {
             let t = self.lexer.next_token();
             match t.kind {
                 TokenKind::Ident => {
-                    params.push(t.lexeme.to_owned());
+                    self.locals.push(Local {
+                        name: t.lexeme,
+                        depth: self.scope_depth,
+                    });
+                    self.func.arity += 1;
                     if matches!(self.lexer.peek().kind, TokenKind::Ident) {
                         self.error(
                             self.new_compile_error(CompileErrorKind::MissingCommaBetweenParameters),
@@ -2003,7 +2008,7 @@ var a;
 0000 2 OP_NIL
 0001 | OP_DEFINE_GLOBAL "a"
 0003 5 OP_NIL
-0004 | OP_SET_LOCAL [0]
+0004 | OP_SET_LOCAL [1]
 0006 6 OP_POP
 "#
         .strip_prefix("\n")
@@ -2025,7 +2030,7 @@ var a;
 0000 2 OP_NIL
 0001 | OP_DEFINE_GLOBAL "a"
 0003 5 OP_CONSTANT [1] 1.0
-0005 | OP_SET_LOCAL [0]
+0005 | OP_SET_LOCAL [1]
 0007 6 OP_POP
 "#
         .strip_prefix("\n")
@@ -2191,19 +2196,19 @@ for (var i = 0; i < 10; i = i + 1) {
         // required to pop the local from the stack we put in the for loop initializer.
         let expected = r#"
 0000 2 OP_CONSTANT [0] 0.0
-0002 | OP_SET_LOCAL [0]
-0004 | OP_GET_LOCAL [0]
+0002 | OP_SET_LOCAL [1]
+0004 | OP_GET_LOCAL [1]
 0006 | OP_CONSTANT [1] 10.0
 0008 | OP_LESS
 0009 | OP_JUMP_IF_FALSE 20
 0012 | OP_POP
 0013 | OP_JUMP 10
-0016 | OP_GET_LOCAL [0]
+0016 | OP_GET_LOCAL [1]
 0018 | OP_CONSTANT [2] 1.0
 0020 | OP_ADD
-0021 | OP_SET_LOCAL [0]
+0021 | OP_SET_LOCAL [1]
 0023 | OP_LOOP 19
-0026 3 OP_GET_LOCAL [0]
+0026 3 OP_GET_LOCAL [1]
 0028 | OP_PRINT
 0029 4 OP_LOOP 13
 0032 | OP_POP
@@ -2260,6 +2265,29 @@ foo();
 0004 6 OP_GET_GLOBAL "foo"
 0006 | OP_CALL 0
 0008 | OP_POP
+"#
+        .strip_prefix("\n")
+        .unwrap();
+        assert_eq!(format!("{}", func.chunk), expected);
+    }
+
+    #[test]
+    fn func_call_with_parameters() {
+        let src = r#"
+fun hello(msg) {
+    print "Hello " + msg;
+}
+
+hello("Artem");
+"#;
+        let func = compile(src).unwrap();
+        let expected = r#"
+0000 4 OP_CONSTANT [0] <fun hello>
+0002 | OP_SET_GLOBAL "hello"
+0004 6 OP_GET_GLOBAL "hello"
+0006 | OP_CONSTANT [3] "Artem"
+0008 | OP_CALL 1
+0010 | OP_POP
 "#
         .strip_prefix("\n")
         .unwrap();

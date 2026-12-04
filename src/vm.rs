@@ -374,14 +374,27 @@ impl<W: Write, E: Write> Vm<W, E> {
                     self.back_cursor_n(jump_count as usize);
                 }
                 OpCode::Call => {
-                    let Some(Value::Function(func)) = self.stack.pop() else {
-                        // TODO: make error to be something like StackEmpty or invalid value type.
-                        return Err(VmError::RuntimeError(RuntimeError::StackEmpty));
+                    let params_n = self.frame().instr_offset(1) as usize;
+                    let func = match self.stack.iter().nth_back(params_n + 1) {
+                        Some(Value::Function(func)) => func,
+                        Some(v) => {
+                            return Err(VmError::RuntimeError(RuntimeError::UncallableType(
+                                v.to_string(),
+                            )));
+                        }
+                        None => return Err(VmError::RuntimeError(RuntimeError::StackEmpty)),
                     };
+                    if func.arity != params_n {
+                        return Err(VmError::RuntimeError(RuntimeError::Other(format!(
+                            "Incorrect number of function parameters. Expect {}, got {}",
+                            func.arity, params_n
+                        ))));
+                    }
                     self.frames.push(CallFrame {
-                        func,
+                        // TODO: avoid cloning here
+                        func: func.clone(),
                         ip: 0,
-                        slot_offset: self.stack.len(),
+                        slot_offset: self.stack.len() - params_n,
                     })
                 }
             }
@@ -447,6 +460,8 @@ pub enum VmError {
 pub enum RuntimeError {
     #[error("Operand must be a number.")]
     UnsupportedOperands,
+    #[error("Type of '{0}' is uncallable.")]
+    UncallableType(String),
     #[error(transparent)]
     IoError(#[from] io::Error),
     #[error("Stack is empty.")]
@@ -812,5 +827,21 @@ foo();
         vm.tracing = true;
         vm.interpret(src).unwrap();
         assert_eq!(std::str::from_utf8(&buf).unwrap(), "\"in foo\"\n");
+    }
+
+    #[test]
+    fn func_call_with_parameter() {
+        let src = r#"
+fun hello(msg) {
+    print msg;
+}
+
+hello("Hello Artem");
+"#;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut vm = Vm::with_writers(&mut buf, io::stderr());
+        vm.tracing = true;
+        vm.interpret(src).unwrap();
+        assert_eq!(std::str::from_utf8(&buf).unwrap(), "\"Hello Artem\"\n");
     }
 }
