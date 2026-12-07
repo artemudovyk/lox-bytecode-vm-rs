@@ -86,8 +86,10 @@ impl<'src> Compiler<'src> {
             panic_mode: false,
             errors: Vec::new(),
             scope_depth: 0,
-            // TODO: claim 0 stack slot for internal use later if needed
-            locals: Vec::new(),
+            // First slot in the locals vec is pre-allocated for VM-purposes. Empty name of the
+            // local makes it impossible for the user to reference it.
+            // TODO: think about the other way to make the first slot to be occupied.
+            locals: vec![Local { name: "", depth: 0 }],
             locals_count: 0,
         }
     }

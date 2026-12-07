@@ -394,7 +394,7 @@ impl<W: Write, E: Write> Vm<W, E> {
                         // TODO: avoid cloning here
                         func: func.clone(),
                         ip: 0,
-                        slot_offset: self.stack.len() - params_n,
+                        slot_offset: self.stack.len() - params_n - 1,
                     })
                 }
             }
