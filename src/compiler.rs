@@ -236,6 +236,11 @@ impl<'src> Compiler<'src> {
                 }
                 TokenKind::Keyword(Keyword::Return) => {
                     self.lexer.advance();
+                    if matches!(self.func_type, FuncType::Script) {
+                        return Err(
+                            self.new_compile_error(CompileErrorKind::ReturnFromTopLevelNotAllowed)
+                        );
+                    }
                     match self.lexer.peek().kind {
                         TokenKind::Semicolon => {
                             self.lexer.advance();
@@ -1600,6 +1605,8 @@ pub enum CompileErrorKind {
     LocalRedeclarationsNotAllowed,
     #[error("Cannot use undeclared local.")]
     UndeclaredLocal,
+    #[error("Return from top-level not allowed.")]
+    ReturnFromTopLevelNotAllowed,
 }
 
 // #[derive(Debug, thiserror::Error)]
@@ -2434,5 +2441,24 @@ fun foo() {
             panic!("Unexpected foo type");
         };
         assert_eq!(format!("{}", foo.chunk), expected_foo);
+    }
+
+    #[test]
+    fn return_in_main_not_allowed() {
+        let src = r#"
+var x = 0;
+return x;
+"#;
+
+        let Err(errs) = compile(src) else {
+            panic!("Expected compile error.")
+        };
+        assert!(matches!(
+            errs[0],
+            CompileError {
+                kind: CompileErrorKind::ReturnFromTopLevelNotAllowed,
+                ..
+            }
+        ));
     }
 }
