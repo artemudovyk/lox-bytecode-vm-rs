@@ -343,6 +343,7 @@ impl<'src> Compiler<'src> {
                         _ => {
                             incr_loop = Some(self.init_loop());
                             self.emit_expr(0)?;
+                            self.emit(OpCode::Pop);
                             self.emit_loop(cond_loop);
                         }
                     }
@@ -2202,18 +2203,18 @@ for (var i = 0; i < 10; i = i + 1) {
 0004 | OP_GET_LOCAL [1]
 0006 | OP_CONSTANT [1] 10.0
 0008 | OP_LESS
-0009 | OP_JUMP_IF_FALSE 20
+0009 | OP_JUMP_IF_FALSE 21
 0012 | OP_POP
-0013 | OP_JUMP 10
+0013 | OP_JUMP 11
 0016 | OP_GET_LOCAL [1]
 0018 | OP_CONSTANT [2] 1.0
 0020 | OP_ADD
 0021 | OP_SET_LOCAL [1]
-0023 | OP_LOOP 19
-0026 3 OP_GET_LOCAL [1]
-0028 | OP_PRINT
-0029 4 OP_LOOP 13
-0032 | OP_POP
+0023 | OP_POP
+0024 | OP_LOOP 20
+0027 3 OP_GET_LOCAL [1]
+0029 | OP_PRINT
+0030 4 OP_LOOP 14
 0033 | OP_POP
 "#
         .strip_prefix("\n")
