@@ -234,6 +234,10 @@ impl Chunk {
             Err(_) => panic!("Unknown opcode"),
         }
     }
+
+    pub fn at_return(&self) -> bool {
+        self.code.last().is_some_and(|c| *c == OpCode::Return as u8)
+    }
 }
 
 impl Default for Chunk {

@@ -159,6 +159,11 @@ impl<'src> Compiler<'src> {
             self.error(e);
         }
         self.block();
+        // Implicit return from a function.
+        if !self.func.chunk.at_return() {
+            self.emit(OpCode::Nil);
+            self.emit(OpCode::Return);
+        }
         self.end_scope();
 
         if !self.errors.is_empty() {
@@ -234,6 +239,7 @@ impl<'src> Compiler<'src> {
                     match self.lexer.peek().kind {
                         TokenKind::Semicolon => {
                             self.lexer.advance();
+                            self.emit(OpCode::Nil);
                             self.emit(OpCode::Return);
                             return Ok(Some(false));
                         }
@@ -453,6 +459,12 @@ impl<'src> Compiler<'src> {
                     //         line: self.current_line(),
                     //     }));
                     // }
+
+                    // Implicit return if encountered end of file - only at the end of the main script.
+                    if !self.func.chunk.at_return() {
+                        self.emit(OpCode::Nil);
+                        self.emit(OpCode::Return);
+                    }
                     return Ok(None);
                 }
                 // Fallback to expression statement;
@@ -1609,6 +1621,8 @@ mod tests {
 0002 | OP_CONSTANT [1] 2.0
 0004 | OP_ADD
 0005 | OP_POP
+0006 | OP_NIL
+0007 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -1632,6 +1646,8 @@ mod tests {
 0008 | OP_CONSTANT [3] 4.0
 0010 | OP_SUBTRACT
 0011 | OP_POP
+0012 4 OP_NIL
+0013 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -1653,6 +1669,8 @@ mod tests {
 0006 | OP_CONSTANT [2] 5.0
 0008 | OP_SUBTRACT
 0009 | OP_POP
+0010 3 OP_NIL
+0011 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -1672,6 +1690,8 @@ mod tests {
 0008 | OP_CONSTANT [3] 4.0
 0010 | OP_SUBTRACT
 0011 | OP_POP
+0012 | OP_NIL
+0013 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -1689,6 +1709,8 @@ mod tests {
 0006 | OP_MULTIPLY
 0007 | OP_ADD
 0008 | OP_POP
+0009 | OP_NIL
+0010 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -1706,6 +1728,8 @@ mod tests {
 0005 | OP_CONSTANT [2] 3.0
 0007 | OP_MULTIPLY
 0008 | OP_POP
+0009 | OP_NIL
+0010 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -1721,6 +1745,8 @@ mod tests {
 0002 | OP_CONSTANT [1] 2.0
 0004 | OP_DIVIDE
 0005 | OP_POP
+0006 | OP_NIL
+0007 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -1902,6 +1928,8 @@ mod tests {
 0013 | OP_EQUAL
 0014 | OP_NOT
 0015 | OP_POP
+0016 | OP_NIL
+0017 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -1928,6 +1956,8 @@ mod tests {
         let expected = r#"
 0000 1 OP_CONSTANT [0] "my-string"
 0002 | OP_PRINT
+0003 | OP_NIL
+0004 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -1941,6 +1971,8 @@ mod tests {
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_DEFINE_GLOBAL "x"
+0004 | OP_NIL
+0005 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -1954,6 +1986,8 @@ mod tests {
         let expected = r#"
 0000 1 OP_NIL
 0001 | OP_DEFINE_GLOBAL "x"
+0003 | OP_NIL
+0004 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -1972,6 +2006,8 @@ print x;
 0001 | OP_DEFINE_GLOBAL "x"
 0003 3 OP_GET_GLOBAL "x"
 0005 | OP_PRINT
+0006 4 OP_NIL
+0007 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -1991,6 +2027,8 @@ x = 1;
 0003 3 OP_CONSTANT [1] 1.0
 0005 | OP_SET_GLOBAL "x"
 0007 | OP_POP
+0008 4 OP_NIL
+0009 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -2013,6 +2051,8 @@ var a;
 0003 5 OP_NIL
 0004 | OP_SET_LOCAL [1]
 0006 6 OP_POP
+0007 7 OP_NIL
+0008 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -2035,6 +2075,8 @@ var a;
 0003 5 OP_CONSTANT [1] 1.0
 0005 | OP_SET_LOCAL [1]
 0007 6 OP_POP
+0008 7 OP_NIL
+0009 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -2053,6 +2095,8 @@ var a;
 0007 | OP_PRINT
 0008 | OP_JUMP 1
 0011 | OP_POP
+0012 | OP_NIL
+0013 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -2078,6 +2122,8 @@ if (true) {
 0010 | OP_PRINT
 0011 5 OP_JUMP 1
 0014 | OP_POP
+0015 6 OP_NIL
+0016 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -2124,6 +2170,8 @@ print "prints no matter what";
 0014 | OP_PRINT
 0015 7 OP_CONSTANT [2] "prints no matter what"
 0017 | OP_PRINT
+0018 8 OP_NIL
+0019 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -2140,6 +2188,8 @@ print "prints no matter what";
 0004 | OP_POP
 0005 | OP_TRUE
 0006 | OP_POP
+0007 | OP_NIL
+0008 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -2157,6 +2207,8 @@ print "prints no matter what";
 0007 | OP_POP
 0008 | OP_TRUE
 0009 | OP_POP
+0010 | OP_NIL
+0011 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -2179,6 +2231,8 @@ while (true) {
 0007 | OP_PRINT
 0008 4 OP_LOOP 8
 0011 | OP_POP
+0012 5 OP_NIL
+0013 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -2216,6 +2270,9 @@ for (var i = 0; i < 10; i = i + 1) {
 0029 | OP_PRINT
 0030 4 OP_LOOP 14
 0033 | OP_POP
+0034 | OP_POP
+0035 5 OP_NIL
+0036 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -2234,6 +2291,8 @@ fun foo() {
         let expected = r#"
 0000 4 OP_CONSTANT [0] <fun foo>
 0002 | OP_SET_GLOBAL "foo"
+0004 5 OP_NIL
+0005 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -2243,6 +2302,8 @@ fun foo() {
         let expected_foo = r#"
 0000 3 OP_CONSTANT [0] "in foo"
 0002 | OP_PRINT
+0003 4 OP_NIL
+0004 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -2268,6 +2329,8 @@ foo();
 0004 6 OP_GET_GLOBAL "foo"
 0006 | OP_CALL 0
 0008 | OP_POP
+0009 7 OP_NIL
+0010 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -2291,9 +2354,85 @@ hello("Artem");
 0006 | OP_CONSTANT [3] "Artem"
 0008 | OP_CALL 1
 0010 | OP_POP
+0011 7 OP_NIL
+0012 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
         assert_eq!(format!("{}", func.chunk), expected);
+    }
+
+    #[test]
+    fn main_always_return_implicit_nil() {
+        let src = r#"
+print "Hello World";
+"#;
+        let func = compile(src).unwrap();
+        let expected = r#"
+0000 2 OP_CONSTANT [0] "Hello World"
+0002 | OP_PRINT
+0003 3 OP_NIL
+0004 | OP_RETURN
+"#
+        .strip_prefix("\n")
+        .unwrap();
+        assert_eq!(format!("{}", func.chunk), expected);
+    }
+
+    #[test]
+    fn func_declaration_with_explicit_return() {
+        let src = r#"
+fun foo() {
+    print "in foo";
+    return false;
+}
+"#;
+        // main chunk
+        let func = compile(src).unwrap();
+        let expected_foo = r#"
+0000 3 OP_CONSTANT [0] "in foo"
+0002 | OP_PRINT
+0003 4 OP_FALSE
+0004 | OP_RETURN
+"#
+        .strip_prefix("\n")
+        .unwrap();
+        let Value::Function(foo) = &func.chunk.constants[0] else {
+            panic!("Unexpected foo type");
+        };
+        assert_eq!(format!("{}", foo.chunk), expected_foo);
+    }
+
+    #[test]
+    fn func_declaration_with_explicit_return_in_branch_and_implicit_at_the_end() {
+        let src = r#"
+fun foo() {
+    print "in foo";
+    if (false) {
+        return false;
+    }
+}
+"#;
+        // main chunk
+        let func = compile(src).unwrap();
+        let expected_foo = r#"
+0000 3 OP_CONSTANT [0] "in foo"
+0002 | OP_PRINT
+0003 4 OP_FALSE
+0004 | OP_JUMP_IF_FALSE 6
+0007 | OP_POP
+0008 5 OP_FALSE
+0009 | OP_RETURN
+0010 6 OP_JUMP 1
+0013 | OP_POP
+0014 7 OP_NIL
+0015 | OP_RETURN
+"#
+        .strip_prefix("\n")
+        .unwrap();
+        let Value::Function(foo) = &func.chunk.constants[0] else {
+            panic!("Unexpected foo type");
+        };
+        assert_eq!(format!("{}", foo.chunk), expected_foo);
     }
 }

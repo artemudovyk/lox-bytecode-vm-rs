@@ -251,11 +251,22 @@ impl<W: Write, E: Write> Vm<W, E> {
                     self.move_cursor();
                 }
                 OpCode::Return => {
-                    match self.stack.pop() {
-                        Some(v) => println!("return {v}"),
-                        None => println!("return nil"),
+                    // Hold on to the result from the function.
+                    let result = self
+                        .stack
+                        .pop()
+                        .expect("Function must have a return value.");
+
+                    // Pop last stack frame. If empty, the execution is completed.
+                    self.frames.pop();
+                    if self.frames.is_empty() {
+                        return Ok(());
                     }
-                    return Ok(());
+
+                    // Clean up the stack from the last function call.
+                    self.stack.truncate(self.frame().slot_offset);
+
+                    self.stack.push(result);
                 }
                 OpCode::Print => {
                     match self.stack.pop() {
@@ -376,7 +387,8 @@ impl<W: Write, E: Write> Vm<W, E> {
                 OpCode::Call => {
                     let params_n = self.frame().instr_offset(1) as usize;
                     let func = match self.stack.iter().nth_back(params_n + 1) {
-                        Some(Value::Function(func)) => func,
+                        // TODO: avoid cloning here
+                        Some(Value::Function(func)) => func.clone(),
                         Some(v) => {
                             return Err(VmError::RuntimeError(RuntimeError::UncallableType(
                                 v.to_string(),
@@ -390,9 +402,10 @@ impl<W: Write, E: Write> Vm<W, E> {
                             func.arity, params_n
                         ))));
                     }
+                    self.move_cursor_n(2);
+                    // TODO: cap a call frame vec size and return an error if the call is too deep.
                     self.frames.push(CallFrame {
-                        // TODO: avoid cloning here
-                        func: func.clone(),
+                        func,
                         ip: 0,
                         slot_offset: self.stack.len() - params_n - 1,
                     })
@@ -456,6 +469,9 @@ pub enum VmError {
     RuntimeError(#[from] RuntimeError),
 }
 
+// TODO: show stack trace for runtime errors. Make it a struct like CompileError is, and store trace
+// inside it.
+// Ref: https://craftinginterpreters.com/calls-and-functions.html#printing-stack-traces
 #[derive(Debug, thiserror::Error)]
 pub enum RuntimeError {
     #[error("Operand must be a number.")]
@@ -843,5 +859,45 @@ hello("Hello Artem");
         vm.tracing = true;
         vm.interpret(src).unwrap();
         assert_eq!(std::str::from_utf8(&buf).unwrap(), "\"Hello Artem\"\n");
+    }
+
+    #[test]
+    fn script_continues_after_func_call() {
+        let src = r#"
+fun say(msg) {
+    print msg;
+}
+
+say("Hello Artem");
+print "Hello World";
+"#;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut vm = Vm::with_writers(&mut buf, io::stderr());
+        vm.tracing = true;
+        vm.interpret(src).unwrap();
+        assert_eq!(
+            std::str::from_utf8(&buf).unwrap(),
+            "\"Hello Artem\"\n\"Hello World\"\n"
+        );
+    }
+
+    #[test]
+    fn return_value_from_function_is_put_on_the_stack() {
+        let src = r#"
+fun foo() {
+    return "in foo";
+}
+
+print foo();
+print "after foo";
+"#;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut vm = Vm::with_writers(&mut buf, io::stderr());
+        vm.tracing = true;
+        vm.interpret(src).unwrap();
+        assert_eq!(
+            std::str::from_utf8(&buf).unwrap(),
+            "\"in foo\"\n\"after foo\"\n"
+        );
     }
 }
