@@ -11,6 +11,7 @@ pub enum Value {
     Bool(bool),
     Nil,
     Function(Function),
+    NativeFunction(NativeFunction),
     Obj(Obj),
 }
 
@@ -26,7 +27,8 @@ impl Display for Value {
             }
             Self::Bool(b) => write!(f, "{b}"),
             Self::Nil => write!(f, "nil"),
-            Self::Function(fun) => write!(f, "<fun {}>", fun.name),
+            Self::Function(fun) => write!(f, "{}", fun),
+            Self::NativeFunction(nfun) => write!(f, "{}", nfun),
             Self::Obj(obj) => match obj {
                 Obj::String(s) => write!(f, "\"{s}\""),
             },
@@ -158,5 +160,21 @@ impl Default for Function {
 impl std::fmt::Display for Function {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "<fun {}>", self.name)
+    }
+}
+
+pub type NativeFn = fn(&[Value]) -> Result<Value, String>;
+
+#[allow(dead_code)]
+#[derive(Debug, Clone)]
+pub struct NativeFunction {
+    pub(crate) name: String,
+    pub(crate) arity: usize,
+    pub(crate) function: NativeFn,
+}
+
+impl std::fmt::Display for NativeFunction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "<native fn {}>", self.name)
     }
 }

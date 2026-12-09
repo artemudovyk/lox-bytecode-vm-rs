@@ -1,12 +1,13 @@
 use std::{
     collections::HashMap,
     io::{self, Write},
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 use crate::{
     Chunk, OpCode,
     compiler::{CompileError, compile},
-    value::{Function, Obj, Value},
+    value::{Function, NativeFunction, Obj, Value},
 };
 
 pub struct Vm<W: Write = io::Stdout, E: Write = io::Stderr> {
@@ -32,6 +33,14 @@ impl<W: Write, E: Write> Vm<W, E> {
     const STACK_MAX: usize = 256;
 
     pub fn with_writers(writer: W, error_writer: E) -> Self {
+        let globals = HashMap::from_iter([(
+            "clock".to_owned(),
+            Value::NativeFunction(NativeFunction {
+                name: "clock".to_owned(),
+                arity: 0,
+                function: clock,
+            }),
+        )]);
         Self {
             // chunk: None,
             // src: "",
@@ -41,7 +50,7 @@ impl<W: Write, E: Write> Vm<W, E> {
             frames: Vec::new(),
             writer,
             error_writer,
-            globals: HashMap::new(),
+            globals,
         }
     }
 
@@ -386,9 +395,46 @@ impl<W: Write, E: Write> Vm<W, E> {
                 }
                 OpCode::Call => {
                     let params_n = self.frame().instr_offset(1) as usize;
-                    let func = match self.stack.iter().nth_back(params_n + 1) {
-                        // TODO: avoid cloning here
-                        Some(Value::Function(func)) => func.clone(),
+                    // TODO: because of this method requiruing exclusive reference can't put it
+                    // inside a block where the a reference is taken. Consider restructuring it.
+                    self.move_cursor_n(2);
+
+                    // TODO: can we avoid cloning here? If we borrow, then it's impossible to make
+                    // an exclusive reference to self to mutate it (e.g. pop from the stack).
+                    let callee = self.stack.iter().nth_back(params_n).cloned();
+                    match callee {
+                        Some(Value::Function(func)) => {
+                            if func.arity != params_n {
+                                return Err(VmError::RuntimeError(RuntimeError::Other(format!(
+                                    "Incorrect number of function parameters. Expect {}, got {}",
+                                    func.arity, params_n
+                                ))));
+                            }
+                            // TODO: cap a call frame vec size and return an error if the call is too deep.
+                            self.frames.push(CallFrame {
+                                func: func.clone(),
+                                ip: 0,
+                                slot_offset: self.stack.len() - params_n - 1,
+                            })
+                        }
+                        Some(Value::NativeFunction(nfunc)) => {
+                            if nfunc.arity != params_n {
+                                return Err(VmError::RuntimeError(RuntimeError::Other(format!(
+                                    "Incorrect number of function parameters. Expect {}, got {}",
+                                    nfunc.arity, params_n
+                                ))));
+                            }
+                            let mut params = Vec::with_capacity(params_n);
+                            for _ in 0..params_n {
+                                let Some(v) = self.stack.pop() else {
+                                    return Err(VmError::RuntimeError(RuntimeError::StackEmpty));
+                                };
+                                params.push(v);
+                            }
+                            let res = (nfunc.function)(params.as_slice()).unwrap();
+                            self.stack.pop(); // pop the function name from the stack
+                            self.stack.push(res); // put the final result on the stack
+                        }
                         Some(v) => {
                             return Err(VmError::RuntimeError(RuntimeError::UncallableType(
                                 v.to_string(),
@@ -396,19 +442,6 @@ impl<W: Write, E: Write> Vm<W, E> {
                         }
                         None => return Err(VmError::RuntimeError(RuntimeError::StackEmpty)),
                     };
-                    if func.arity != params_n {
-                        return Err(VmError::RuntimeError(RuntimeError::Other(format!(
-                            "Incorrect number of function parameters. Expect {}, got {}",
-                            func.arity, params_n
-                        ))));
-                    }
-                    self.move_cursor_n(2);
-                    // TODO: cap a call frame vec size and return an error if the call is too deep.
-                    self.frames.push(CallFrame {
-                        func,
-                        ip: 0,
-                        slot_offset: self.stack.len() - params_n - 1,
-                    })
                 }
             }
         }
@@ -497,6 +530,14 @@ impl From<Vec<CompileError>> for VmError {
     fn from(err: Vec<CompileError>) -> Self {
         VmError::CompileErrors(err)
     }
+}
+
+fn clock(_args: &[Value]) -> Result<Value, String> {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("Time went backwards")
+        .as_secs_f64();
+    Ok(Value::Number(now))
 }
 
 #[cfg(test)]
@@ -899,5 +940,18 @@ print "after foo";
             std::str::from_utf8(&buf).unwrap(),
             "\"in foo\"\n\"after foo\"\n"
         );
+    }
+
+    #[test]
+    fn can_call_a_native_clock_function() {
+        let src = r#"
+print clock();
+"#;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut vm = Vm::with_writers(&mut buf, io::stderr());
+        vm.tracing = true;
+        vm.interpret(src).unwrap();
+        // "1" prefix will be valid for ~32 years.
+        assert!(dbg!(std::str::from_utf8(&buf).unwrap()).starts_with("1"));
     }
 }
