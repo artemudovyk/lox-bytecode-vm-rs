@@ -1762,13 +1762,15 @@ mod tests {
 
     #[test]
     fn return_statement() {
-        let src = r#"return 1 + 2;"#;
+        let src = r#"1 + 2;"#;
         let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
 0004 | OP_ADD
-0005 | OP_RETURN
+0005 | OP_POP
+0006 | OP_NIL
+0007 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -1777,62 +1779,24 @@ mod tests {
 
     #[test]
     fn return_bool() {
-        let src = r#"return false;"#;
+        let src = r#"false;"#;
         let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_FALSE
-0001 | OP_RETURN
+0001 | OP_POP
+0002 | OP_NIL
+0003 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
         assert_eq!(format!("{}", func.chunk), expected);
 
-        let src = r#"return true;"#;
+        let src = r#"true;"#;
         let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_TRUE
-0001 | OP_RETURN
-"#
-        .strip_prefix("\n")
-        .unwrap();
-        assert_eq!(format!("{}", func.chunk), expected);
-    }
-
-    #[test]
-    fn return_nil() {
-        let src = r#"return nil;"#;
-        let func = compile(src).unwrap();
-        let expected = r#"
-0000 1 OP_NIL
-0001 | OP_RETURN
-"#
-        .strip_prefix("\n")
-        .unwrap();
-        assert_eq!(format!("{}", func.chunk), expected);
-    }
-
-    #[test]
-    fn not() {
-        let src = r#"return !true;"#;
-        let func = compile(src).unwrap();
-        let expected = r#"
-0000 1 OP_TRUE
-0001 | OP_NOT
-0002 | OP_RETURN
-"#
-        .strip_prefix("\n")
-        .unwrap();
-        assert_eq!(format!("{}", func.chunk), expected);
-    }
-
-    #[test]
-    fn eq() {
-        let src = r#"return true == false;"#;
-        let func = compile(src).unwrap();
-        let expected = r#"
-0000 1 OP_TRUE
-0001 | OP_FALSE
-0002 | OP_EQUAL
+0001 | OP_POP
+0002 | OP_NIL
 0003 | OP_RETURN
 "#
         .strip_prefix("\n")
@@ -1841,14 +1805,29 @@ mod tests {
     }
 
     #[test]
-    fn not_eq() {
-        let src = r#"return true != false;"#;
+    fn return_nil() {
+        let src = r#"nil;"#;
+        let func = compile(src).unwrap();
+        let expected = r#"
+0000 1 OP_NIL
+0001 | OP_POP
+0002 | OP_NIL
+0003 | OP_RETURN
+"#
+        .strip_prefix("\n")
+        .unwrap();
+        assert_eq!(format!("{}", func.chunk), expected);
+    }
+
+    #[test]
+    fn not() {
+        let src = r#"!true;"#;
         let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_TRUE
-0001 | OP_FALSE
-0002 | OP_EQUAL
-0003 | OP_NOT
+0001 | OP_NOT
+0002 | OP_POP
+0003 | OP_NIL
 0004 | OP_RETURN
 "#
         .strip_prefix("\n")
@@ -1857,14 +1836,51 @@ mod tests {
     }
 
     #[test]
+    fn eq() {
+        let src = r#"true == false;"#;
+        let func = compile(src).unwrap();
+        let expected = r#"
+0000 1 OP_TRUE
+0001 | OP_FALSE
+0002 | OP_EQUAL
+0003 | OP_POP
+0004 | OP_NIL
+0005 | OP_RETURN
+"#
+        .strip_prefix("\n")
+        .unwrap();
+        assert_eq!(format!("{}", func.chunk), expected);
+    }
+
+    #[test]
+    fn not_eq() {
+        let src = r#"true != false;"#;
+        let func = compile(src).unwrap();
+        let expected = r#"
+0000 1 OP_TRUE
+0001 | OP_FALSE
+0002 | OP_EQUAL
+0003 | OP_NOT
+0004 | OP_POP
+0005 | OP_NIL
+0006 | OP_RETURN
+"#
+        .strip_prefix("\n")
+        .unwrap();
+        assert_eq!(format!("{}", func.chunk), expected);
+    }
+
+    #[test]
     fn greater() {
-        let src = r#"return 1 > 2;"#;
+        let src = r#"1 > 2;"#;
         let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
 0004 | OP_GREATER
-0005 | OP_RETURN
+0005 | OP_POP
+0006 | OP_NIL
+0007 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -1873,14 +1889,16 @@ mod tests {
 
     #[test]
     fn greater_eq() {
-        let src = r#"return 1 >= 2;"#;
+        let src = r#"1 >= 2;"#;
         let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
 0004 | OP_LESS
 0005 | OP_NOT
-0006 | OP_RETURN
+0006 | OP_POP
+0007 | OP_NIL
+0008 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -1889,13 +1907,15 @@ mod tests {
 
     #[test]
     fn less() {
-        let src = r#"return 1 < 2;"#;
+        let src = r#"1 < 2;"#;
         let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
 0004 | OP_LESS
-0005 | OP_RETURN
+0005 | OP_POP
+0006 | OP_NIL
+0007 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -1904,14 +1924,16 @@ mod tests {
 
     #[test]
     fn less_eq() {
-        let src = r#"return 1 <= 2;"#;
+        let src = r#"1 <= 2;"#;
         let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
 0004 | OP_GREATER
 0005 | OP_NOT
-0006 | OP_RETURN
+0006 | OP_POP
+0007 | OP_NIL
+0008 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -1945,11 +1967,13 @@ mod tests {
 
     #[test]
     fn string() {
-        let src = r#"return "string";"#;
+        let src = r#""string";"#;
         let func = compile(src).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] "string"
-0002 | OP_RETURN
+0002 | OP_POP
+0003 | OP_NIL
+0004 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
