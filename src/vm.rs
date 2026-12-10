@@ -75,6 +75,10 @@ impl<W: Write, E: Write> Vm<W, E> {
         Ok(())
     }
 
+    fn frame_idx(&self) -> usize {
+        self.frames.len() - 1
+    }
+
     fn frame(&self) -> &CallFrame {
         &self.frames[self.frames.len() - 1]
     }
@@ -95,6 +99,7 @@ impl<W: Write, E: Write> Vm<W, E> {
             todo!("Return error that the chunk bytecode vec is empty");
         }
 
+        let mut last_frame: isize = -1;
         while self
             .chunk()
             .code
@@ -104,12 +109,19 @@ impl<W: Write, E: Write> Vm<W, E> {
             .is_some_and(|n| n > 0)
         {
             if self.tracing {
+                if self.frame_idx() as isize != last_frame {
+                    if self.frame_idx() == 0 {
+                        println!("==========  main ==========");
+                    } else {
+                        println!("========== {} ==========", self.frame().func.name);
+                    }
+                    last_frame = self.frame_idx() as isize;
+                }
                 print!("          [");
                 for val in &self.stack {
                     print!(" {} ", val);
                 }
-                println!("]");
-                // let start = self.chunk().code.as_ptr();
+                println!("]"); // let start = self.chunk().code.as_ptr();
                 self.chunk().disassemble_instruction(
                     // Pointer math to calculate offset from the start of the vec to cursor to reuse
                     // existing `Chunk::disassemble_instruction()` method.
@@ -258,24 +270,6 @@ impl<W: Write, E: Write> Vm<W, E> {
                     };
                     self.stack.push(Value::Bool(v1 < v2));
                     self.move_cursor();
-                }
-                OpCode::Return => {
-                    // Hold on to the result from the function.
-                    let result = self
-                        .stack
-                        .pop()
-                        .expect("Function must have a return value.");
-
-                    // Pop last stack frame. If empty, the execution is completed.
-                    self.frames.pop();
-                    if self.frames.is_empty() {
-                        return Ok(());
-                    }
-
-                    // Clean up the stack from the last function call.
-                    self.stack.truncate(self.frame().slot_offset);
-
-                    self.stack.push(result);
                 }
                 OpCode::Print => {
                     match self.stack.pop() {
@@ -442,6 +436,24 @@ impl<W: Write, E: Write> Vm<W, E> {
                         }
                         None => return Err(VmError::RuntimeError(RuntimeError::StackEmpty)),
                     };
+                }
+                OpCode::Return => {
+                    // Hold on to the result from the function.
+                    let result = self
+                        .stack
+                        .pop()
+                        .expect("Function must have a return value.");
+
+                    // Clean up the stack from the last function call.
+                    self.stack.truncate(self.frame().slot_offset);
+
+                    // Pop last stack frame. If empty, the execution is completed.
+                    self.frames.pop();
+                    if self.frames.is_empty() {
+                        return Ok(());
+                    }
+
+                    self.stack.push(result);
                 }
             }
         }
