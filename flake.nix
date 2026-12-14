@@ -35,6 +35,10 @@
             cargo-nextest
             # vscode-extensions.vadimcn.vscode-lldb.adapter
             gdb
+
+            # Profiling
+            hyperfine
+            perf
           ];
           depsBuildBuild = [ ];
           buildInputs = [ ];
