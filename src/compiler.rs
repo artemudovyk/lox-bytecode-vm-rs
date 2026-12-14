@@ -44,6 +44,7 @@ pub struct Compiler<'src> {
     lexer: Lexer<'src>,
     in_class: CurrentClass<'src>,
     in_var_decl: bool,
+    in_func_decl: bool,
     cur_func: Option<&'src str>,
     panic_mode: bool,
     errors: Vec<CompileError>,
@@ -63,6 +64,7 @@ impl<'src> Compiler<'src> {
             lexer: Lexer::new(src),
             in_class: CurrentClass::None,
             in_var_decl: false,
+            in_func_decl: false,
             cur_func: None,
             panic_mode: false,
             errors: Vec::new(),
@@ -82,6 +84,7 @@ impl<'src> Compiler<'src> {
             lexer,
             in_class: CurrentClass::None,
             in_var_decl: false,
+            in_func_decl: false,
             cur_func: None,
             panic_mode: false,
             errors: Vec::new(),
@@ -387,19 +390,20 @@ impl<'src> Compiler<'src> {
                     // continue;
                 }
                 TokenKind::Keyword(Keyword::Fun) => {
+                    self.in_func_decl = true;
                     self.lexer.advance(); // step over `fun` keyword
-                    let func = self.parse_function()?;
-                    let func_name = func.name.clone();
+                    let (ident, func) = self.parse_function()?;
                     let idx = self.push_constant(Value::Function(func));
                     self.emit(OpCode::Constant);
                     self.emit(idx);
                     if self.scope_depth == 0 {
                         self.emit(OpCode::SetGlobal);
-                        let idx = self.push_constant(Value::Obj(Obj::String(func_name)));
+                        let idx = self.push_constant(Value::Obj(Obj::String(ident.to_owned())));
                         self.emit(idx);
                     } else {
-                        todo!("Set locally scoped function")
+                        self.set_local(ident)?;
                     }
+                    self.in_func_decl = false;
                     return Ok(Some(true));
                     // return Ok(Some(func));
                 }
@@ -860,7 +864,7 @@ impl<'src> Compiler<'src> {
     }
 
     fn set_local(&mut self, name: &'src str) -> Result<(), CompileError> {
-        if self.in_var_decl {
+        if self.in_var_decl || self.in_func_decl {
             if self.locals.len() >= 256 {
                 return Err(self.new_compile_error(CompileErrorKind::TooManyLocals));
             }
@@ -1122,7 +1126,7 @@ impl<'src> Compiler<'src> {
     //     Ok(statements)
     // }
 
-    fn parse_function(&mut self) -> Result<Function, CompileError> {
+    fn parse_function(&mut self) -> Result<(&'src str, Function), CompileError> {
         let ident = self
             .expect_token(TokenKind::Ident, "Expect identifier.")?
             .lexeme;
@@ -1163,7 +1167,7 @@ impl<'src> Compiler<'src> {
         //         lexeme: self.prev_lexeme().unwrap_or("<unknown>").to_owned(),
         //     });
         // }
-        Ok(func)
+        Ok((ident, func))
     }
 
     // fn parse_function(&mut self) -> Result<Function, CompileError> {
