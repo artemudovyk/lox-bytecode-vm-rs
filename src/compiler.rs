@@ -394,7 +394,7 @@ impl<'src> Compiler<'src> {
                     self.lexer.advance(); // step over `fun` keyword
                     let (ident, func) = self.parse_function()?;
                     let idx = self.push_constant(Value::Function(func));
-                    self.emit(OpCode::Constant);
+                    self.emit(OpCode::Closure);
                     self.emit(idx);
                     if self.scope_depth == 0 {
                         self.emit(OpCode::SetGlobal);
@@ -2324,7 +2324,7 @@ fun foo() {
         // main chunk
         let func = compile(src).unwrap();
         let expected = r#"
-0000 4 OP_CONSTANT [0] <fun foo>
+0000 4 OP_CLOSURE [0] <fun foo>
 0002 | OP_SET_GLOBAL "foo"
 0004 5 OP_NIL
 0005 | OP_RETURN
@@ -2342,10 +2342,10 @@ fun foo() {
 "#
         .strip_prefix("\n")
         .unwrap();
-        let Value::Function(foo) = &func.chunk.constants[0] else {
+        let Value::Closure(foo) = &func.chunk.constants[0] else {
             panic!("Unexpected foo type");
         };
-        assert_eq!(format!("{}", foo.chunk), expected_foo);
+        assert_eq!(format!("{}", foo.func.chunk), expected_foo);
     }
 
     #[test]
@@ -2359,7 +2359,7 @@ foo();
 "#;
         let func = compile(src).unwrap();
         let expected = r#"
-0000 4 OP_CONSTANT [0] <fun foo>
+0000 4 OP_CLOSURE [0] <fun foo>
 0002 | OP_SET_GLOBAL "foo"
 0004 6 OP_GET_GLOBAL "foo"
 0006 | OP_CALL 0
@@ -2383,7 +2383,7 @@ hello("Artem");
 "#;
         let func = compile(src).unwrap();
         let expected = r#"
-0000 4 OP_CONSTANT [0] <fun hello>
+0000 4 OP_CLOSURE [0] <fun hello>
 0002 | OP_SET_GLOBAL "hello"
 0004 6 OP_GET_GLOBAL "hello"
 0006 | OP_CONSTANT [3] "Artem"
@@ -2432,10 +2432,10 @@ fun foo() {
 "#
         .strip_prefix("\n")
         .unwrap();
-        let Value::Function(foo) = &func.chunk.constants[0] else {
+        let Value::Closure(foo) = &func.chunk.constants[0] else {
             panic!("Unexpected foo type");
         };
-        assert_eq!(format!("{}", foo.chunk), expected_foo);
+        assert_eq!(format!("{}", foo.func.chunk), expected_foo);
     }
 
     #[test]
@@ -2465,10 +2465,10 @@ fun foo() {
 "#
         .strip_prefix("\n")
         .unwrap();
-        let Value::Function(foo) = &func.chunk.constants[0] else {
+        let Value::Closure(closure) = &func.chunk.constants[0] else {
             panic!("Unexpected foo type");
         };
-        assert_eq!(format!("{}", foo.chunk), expected_foo);
+        assert_eq!(format!("{}", closure.func.chunk), expected_foo);
     }
 
     #[test]
@@ -2489,4 +2489,49 @@ return x;
             }
         ));
     }
+
+    //     #[test]
+    //     fn closure() {
+    //         let src = r#"
+    // fun makeClosure(value) {
+    //   fun closure() {
+    //     print value;
+    //   }
+    //   return closure;
+    // }
+    //
+    // var doughnut = makeClosure("doughnut");
+    // var bagel = makeClosure("bagel");
+    // doughnut();
+    // bagel();
+    // "#;
+    //         // main chunk
+    //         let func = compile(src).unwrap();
+    //         let expected = r#"
+    // 0000 7 OP_CONSTANT [0] <fun makeClosure>
+    // 0002 | OP_SET_GLOBAL "makeClosure"
+    // 0004 9 OP_GET_GLOBAL "makeClosure"
+    // 0006 | OP_CONSTANT [1] "dougnut"
+    //
+    // 0004 5 OP_NIL
+    // 0005 | OP_RETURN
+    // "#
+    //         .strip_prefix("\n")
+    //         .unwrap();
+    //         assert_eq!(format!("{}", func.chunk), expected);
+    //
+    //         // foo() chunk
+    //         let expected_foo = r#"
+    // 0000 3 OP_CONSTANT [0] "in foo"
+    // 0002 | OP_PRINT
+    // 0003 4 OP_NIL
+    // 0004 | OP_RETURN
+    // "#
+    //         .strip_prefix("\n")
+    //         .unwrap();
+    //         let Value::Function(foo) = &func.chunk.constants[0] else {
+    //             panic!("Unexpected foo type");
+    //         };
+    //         assert_eq!(format!("{}", foo.chunk), expected_foo);
+    //     }
 }

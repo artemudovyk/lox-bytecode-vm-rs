@@ -1,6 +1,7 @@
 use std::{
     fmt::Display,
     ops::{Add, Div, Mul, Neg, Not, Sub},
+    rc::Rc,
 };
 
 use crate::{Chunk, vm::RuntimeError};
@@ -12,6 +13,7 @@ pub enum Value {
     Nil,
     Function(Function),
     NativeFunction(NativeFunction),
+    Closure(Closure),
     Obj(Obj),
 }
 
@@ -29,6 +31,7 @@ impl Display for Value {
             Self::Nil => write!(f, "nil"),
             Self::Function(fun) => write!(f, "{}", fun),
             Self::NativeFunction(nfun) => write!(f, "{}", nfun),
+            Self::Closure(closure) => write!(f, "{}", closure.func),
             Self::Obj(obj) => match obj {
                 Obj::String(s) => write!(f, "\"{s}\""),
             },
@@ -177,4 +180,9 @@ impl std::fmt::Display for NativeFunction {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "<native fn {}>", self.name)
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct Closure {
+    pub(crate) func: Rc<Function>,
 }

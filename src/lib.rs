@@ -36,6 +36,7 @@ pub enum OpCode {
     Jump,
     Loop,
     Call,
+    Closure,
 }
 
 impl TryFrom<u8> for OpCode {
@@ -68,6 +69,7 @@ impl TryFrom<u8> for OpCode {
             x if x == OpCode::Jump as u8 => Ok(OpCode::Jump),
             x if x == OpCode::Loop as u8 => Ok(OpCode::Loop),
             x if x == OpCode::Call as u8 => Ok(OpCode::Call),
+            x if x == OpCode::Closure as u8 => Ok(OpCode::Closure),
             _ => Err(()),
         }
     }
@@ -107,6 +109,7 @@ impl Display for OpCode {
             Self::Jump => write!(f, "OP_JUMP"),
             Self::Loop => write!(f, "OP_LOOP"),
             Self::Call => write!(f, "OP_CALL"),
+            Self::Closure => write!(f, "OP_CLOSURE"),
         }
     }
 }
@@ -226,6 +229,12 @@ impl Chunk {
                     println!("{op:<16} {args_n}");
                     *offset += 2;
                 }
+                OpCode::Closure => {
+                    let idx = self.code[*offset + 1];
+                    let func = &self.constants[idx as usize];
+                    println!("{op:<16} [{idx}] {func}");
+                    *offset += 2;
+                }
                 _ => {
                     println!("{op}");
                     *offset += 1;
@@ -292,6 +301,12 @@ impl Display for Chunk {
                     OpCode::Call => {
                         let args_n = self.code[offset + 1];
                         writeln!(f, "{op:<16} {args_n}")?;
+                        offset += 2;
+                    }
+                    OpCode::Closure => {
+                        let idx = self.code[offset + 1];
+                        let func = &self.constants[idx as usize];
+                        writeln!(f, "{op:<16} [{idx}] {func}")?;
                         offset += 2;
                     }
                     _ => {

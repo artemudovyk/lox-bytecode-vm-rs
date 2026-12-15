@@ -1,13 +1,14 @@
 use std::{
     collections::HashMap,
     io::{self, Write},
+    rc::Rc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use crate::{
     Chunk, OpCode,
     compiler::{CompileError, compile},
-    value::{Function, NativeFunction, Obj, Value},
+    value::{Closure, NativeFunction, Obj, Value},
 };
 
 pub struct Vm<W: Write = io::Stdout, E: Write = io::Stderr> {
@@ -70,7 +71,12 @@ impl<W: Write, E: Write> Vm<W, E> {
         };
         func.chunk.disassemble("chunk");
         self.stack.push(Value::Nil);
-        self.frames.push(CallFrame::new(func, 0));
+        self.frames.push(CallFrame::new(
+            Closure {
+                func: Rc::new(func),
+            },
+            0,
+        ));
         self.interpret_cur_frame()?;
         Ok(())
     }
@@ -91,7 +97,7 @@ impl<W: Write, E: Write> Vm<W, E> {
 
     /// Current chunk.
     fn chunk(&self) -> &Chunk {
-        &self.frames[self.frames.len() - 1].func.chunk
+        &self.frames[self.frames.len() - 1].closure.func.chunk
     }
 
     fn interpret_cur_frame(&mut self) -> Result<(), VmError> {
@@ -113,7 +119,7 @@ impl<W: Write, E: Write> Vm<W, E> {
                     if self.frame_idx() == 0 {
                         println!("==========  main ==========");
                     } else {
-                        println!("========== {} ==========", self.frame().func.name);
+                        println!("========== {} ==========", self.frame().closure.func.name);
                     }
                     last_frame = self.frame_idx() as isize;
                 }
@@ -397,16 +403,16 @@ impl<W: Write, E: Write> Vm<W, E> {
                     // an exclusive reference to self to mutate it (e.g. pop from the stack).
                     let callee = self.stack.iter().nth_back(params_n).cloned();
                     match callee {
-                        Some(Value::Function(func)) => {
-                            if func.arity != params_n {
+                        Some(Value::Closure(closure)) => {
+                            if closure.func.arity != params_n {
                                 return Err(VmError::RuntimeError(RuntimeError::Other(format!(
                                     "Incorrect number of function parameters. Expect {}, got {}",
-                                    func.arity, params_n
+                                    closure.func.arity, params_n
                                 ))));
                             }
                             // TODO: cap a call frame vec size and return an error if the call is too deep.
                             self.frames.push(CallFrame {
-                                func: func.clone(),
+                                closure,
                                 ip: 0,
                                 slot_offset: self.stack.len() - params_n - 1,
                             })
@@ -436,6 +442,21 @@ impl<W: Write, E: Write> Vm<W, E> {
                         }
                         None => return Err(VmError::RuntimeError(RuntimeError::StackEmpty)),
                     };
+                }
+                // TODO: work in progress
+                OpCode::Closure => {
+                    let idx = self.frame().instr_offset(1);
+                    // TODO: remove clone
+                    // // TODO: remove clone
+                    let Value::Function(func) = self.chunk().constants[idx as usize].clone() else {
+                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                            "Expected function value type.".to_owned(),
+                        )));
+                    };
+                    self.stack.push(Value::Closure(Closure {
+                        func: Rc::new(func),
+                    }));
+                    self.move_cursor_n(2)
                 }
                 OpCode::Return => {
                     // Hold on to the result from the function.
@@ -481,7 +502,7 @@ impl Default for Vm<io::Stdout> {
 }
 
 struct CallFrame {
-    func: Function,
+    closure: Closure,
     /// Instruction index into func.chunk.code
     ip: usize,
     /// Stack offset where call frame's locals begin.
@@ -489,20 +510,20 @@ struct CallFrame {
 }
 
 impl CallFrame {
-    fn new(func: Function, slot_offset: usize) -> Self {
+    fn new(closure: Closure, slot_offset: usize) -> Self {
         Self {
-            func,
+            closure,
             ip: 0,
             slot_offset,
         }
     }
 
     fn instr(&self) -> u8 {
-        self.func.chunk.code[self.ip]
+        self.closure.func.chunk.code[self.ip]
     }
 
     fn instr_offset(&self, n: usize) -> u8 {
-        self.func.chunk.code[self.ip + n]
+        self.closure.func.chunk.code[self.ip + n]
     }
 }
 
@@ -966,4 +987,46 @@ print clock();
         // "1" prefix will be valid for ~32 years.
         assert!(dbg!(std::str::from_utf8(&buf).unwrap()).starts_with("1"));
     }
+
+    #[test]
+    fn closures_local_shadows_global() {
+        let src = r#"
+var x = "global";
+fun outer() {
+  var x = "outer";
+  fun inner() {
+    print x;
+  }
+  inner();
+}
+outer();
+"#;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut vm = Vm::with_writers(&mut buf, io::stderr());
+        vm.tracing = true;
+        vm.interpret(src).unwrap();
+        assert_eq!(std::str::from_utf8(&buf).unwrap(), "\"outer\"\n");
+    }
+
+    //     #[test]
+    //     fn closures() {
+    //         let src = r#"
+    // fun makeClosure(value) {
+    //   fun closure() {
+    //     print value;
+    //   }
+    //   return closure;
+    // }
+    //
+    // var doughnut = makeClosure("doughnut");
+    // var bagel = makeClosure("bagel");
+    // doughnut();
+    // bagel();
+    // "#;
+    //         let mut buf: Vec<u8> = Vec::new();
+    //         let mut vm = Vm::with_writers(&mut buf, io::stderr());
+    //         vm.tracing = true;
+    //         vm.interpret(src).unwrap();
+    //         assert_eq!(std::str::from_utf8(&buf).unwrap(), "\"outer\"\n");
+    //     }
 }
