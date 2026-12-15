@@ -411,11 +411,6 @@ impl<'src> Compiler<'src> {
                 //     self.end_scope();
                 //     self.lexer.advance();
                 // }
-                // TokenKind::Keyword(Keyword::Fun) => {
-                //     self.lexer.advance(); // step over `fun` keyword
-                //     let func = self.parse_function()?;
-                //     return Ok(Some(func));
-                // }
                 // TokenKind::Keyword(Keyword::Class) => {
                 //     self.lexer.advance(); // step over `class` keyword
                 //     let ident = self
@@ -1170,54 +1165,6 @@ impl<'src> Compiler<'src> {
         Ok((ident, func))
     }
 
-    // fn parse_function(&mut self) -> Result<Function, CompileError> {
-    //     let ident = self
-    //         .expect_token(TokenKind::Ident, "Expect identifier.")?
-    //         .lexeme;
-    //     let prev_func = self.cur_func;
-    //     self.cur_func = Some(ident);
-    //     // TODO: why it fails in my last test?
-    //     self.expect_token(TokenKind::LeftParen, "Expect a '('.")?;
-    //     let mut params = vec![];
-    //     while !matches!(self.lexer.peek().kind, TokenKind::RightParen) {
-    //         let t = self.lexer.next_token();
-    //         match t.kind {
-    //             TokenKind::Ident => {
-    //                 params.push(t.lexeme);
-    //                 if matches!(self.lexer.peek().kind, TokenKind::Ident) {
-    //                     // return Err(CompileError::MissingCommaBetweenParameters);
-    //                     todo!()
-    //                 }
-    //             }
-    //             TokenKind::Comma => continue,
-    //             _ => panic!("Unexpected token"),
-    //         }
-    //     }
-    //     self.expect_token(TokenKind::RightParen, "Expect ')'.")?;
-    //     self.expect_token(TokenKind::LeftBrace, "Expect '{'.")?;
-    //     let body = self.parse_block()?;
-    //     if self.in_class.in_scope()
-    //         && self.cur_func.is_some_and(|f| f == "init")
-    //         && body.iter().any(|stmt| match stmt {
-    //             Stmt::Return(Some(Expr::Atom(Atom::Nil))) => false,
-    //             Stmt::Return(Some(_)) => true,
-    //             _ => false,
-    //         })
-    //     {
-    //         return Err(CompileError {
-    //             kind: CompileErrorKind::InvalidInitializerReturn,
-    //             line: self.current_line(),
-    //             lexeme: self.prev_lexeme().unwrap_or("<unknown>").to_owned(),
-    //         });
-    //     }
-    //     self.cur_func = prev_func;
-    //     Ok(Stmt::FunDecl {
-    //         ident,
-    //         parameters: params,
-    //         body,
-    //     })
-    // }
-
     pub fn current_line(&self) -> usize {
         self.lexer.current_line()
     }
@@ -1310,14 +1257,6 @@ impl<'src> Compiler<'src> {
         self.emit(b1);
         self.emit(b2);
     }
-
-    // fn emit_func_params(&mut self, params: Vec<String>) {
-    //     for param in params {
-    //         let idx = self.push_constant(Value::Obj(Obj::String(param)));
-    //         self.emit(OpCode::SetLocal);
-    //         self.emit(idx);
-    //     }
-    // }
 }
 
 #[derive(Debug, Clone, PartialEq)]
