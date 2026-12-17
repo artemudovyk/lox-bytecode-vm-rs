@@ -32,6 +32,8 @@ pub enum OpCode {
     SetGlobal,
     GetLocal,
     SetLocal,
+    GetUpvalue,
+    SetUpvalue,
     JumpIfFalse,
     Jump,
     Loop,
@@ -65,6 +67,8 @@ impl TryFrom<u8> for OpCode {
             x if x == OpCode::SetGlobal as u8 => Ok(OpCode::SetGlobal),
             x if x == OpCode::GetLocal as u8 => Ok(OpCode::GetLocal),
             x if x == OpCode::SetLocal as u8 => Ok(OpCode::SetLocal),
+            x if x == OpCode::GetUpvalue as u8 => Ok(OpCode::GetUpvalue),
+            x if x == OpCode::SetUpvalue as u8 => Ok(OpCode::SetUpvalue),
             x if x == OpCode::JumpIfFalse as u8 => Ok(OpCode::JumpIfFalse),
             x if x == OpCode::Jump as u8 => Ok(OpCode::Jump),
             x if x == OpCode::Loop as u8 => Ok(OpCode::Loop),
@@ -105,6 +109,8 @@ impl Display for OpCode {
             Self::SetGlobal => write!(f, "OP_SET_GLOBAL"),
             Self::GetLocal => write!(f, "OP_GET_LOCAL"),
             Self::SetLocal => write!(f, "OP_SET_LOCAL"),
+            Self::GetUpvalue => write!(f, "OP_GET_UPVALUE"),
+            Self::SetUpvalue => write!(f, "OP_SET_UPVALUE"),
             Self::JumpIfFalse => write!(f, "OP_JUMP_IF_FALSE"),
             Self::Jump => write!(f, "OP_JUMP"),
             Self::Loop => write!(f, "OP_LOOP"),
@@ -206,13 +212,16 @@ impl Chunk {
                     println!("{op:<16} [{idx}] {val:>4}");
                     *offset += 2;
                 }
-                OpCode::DefineGlobal | OpCode::GetGlobal | OpCode::SetGlobal => {
+                OpCode::DefineGlobal
+                | OpCode::GetGlobal
+                | OpCode::SetGlobal
+                | OpCode::GetUpvalue => {
                     let idx = self.code[*offset + 1];
                     let ident = &self.constants[idx as usize];
                     println!("{op:<16} {ident:>4}");
                     *offset += 2;
                 }
-                OpCode::GetLocal | OpCode::SetLocal => {
+                OpCode::GetLocal | OpCode::SetLocal | OpCode::SetUpvalue => {
                     let local_slot = self.code[*offset + 1];
                     println!("{op:<16} [{local_slot}]");
                     *offset += 2;
@@ -230,10 +239,29 @@ impl Chunk {
                     *offset += 2;
                 }
                 OpCode::Closure => {
+                    todo!();
+
                     let idx = self.code[*offset + 1];
+                    let upvalues_len = self.code[*offset + 2] as usize;
                     let func = &self.constants[idx as usize];
-                    println!("{op:<16} [{idx}] {func}");
-                    *offset += 2;
+                    println!("{op:<16} [{idx}] {func} {upvalues_len}");
+                    let mut i = 0;
+                    while i < upvalues_len * 2 {
+                        let upv_is_local = self.code[*offset + 3 + i];
+                        let upv_idx = self.code[*offset + 3 + i + 1];
+                        println!(
+                            "{:04} |               {} {}",
+                            *offset + 3 + i,
+                            if upv_is_local == 0 {
+                                "local"
+                            } else {
+                                "upvalue"
+                            },
+                            upv_idx
+                        );
+                        i += 2;
+                    }
+                    *offset += dbg!(3 + upvalues_len * 2);
                 }
                 _ => {
                     println!("{op}");
@@ -291,6 +319,11 @@ impl Display for Chunk {
                         writeln!(f, "{op} [{local_slot}]")?;
                         offset += 2;
                     }
+                    OpCode::GetUpvalue | OpCode::SetUpvalue => {
+                        let local_slot = self.code[offset + 1];
+                        writeln!(f, "{op} [{local_slot}]")?;
+                        offset += 2;
+                    }
                     OpCode::JumpIfFalse | OpCode::Jump | OpCode::Loop => {
                         let b1 = self.code[offset + 1];
                         let b2 = self.code[offset + 2];
@@ -305,9 +338,27 @@ impl Display for Chunk {
                     }
                     OpCode::Closure => {
                         let idx = self.code[offset + 1];
+                        let upvalues_len = self.code[offset + 2] as usize;
                         let func = &self.constants[idx as usize];
-                        writeln!(f, "{op:<16} [{idx}] {func}")?;
-                        offset += 2;
+                        writeln!(f, "{op:<16} [{idx}] {func} {upvalues_len}")?;
+                        let mut i = 0;
+                        while i < upvalues_len * 2 {
+                            let upv_is_local = self.code[offset + 3 + i];
+                            let upv_idx = self.code[offset + 3 + i + 1];
+                            writeln!(
+                                f,
+                                "{:04} |                {} {}",
+                                offset + 3 + i,
+                                if upv_is_local == 1 {
+                                    "local"
+                                } else {
+                                    "upvalue"
+                                },
+                                upv_idx
+                            )?;
+                            i += 2;
+                        }
+                        offset += dbg!(3 + upvalues_len * 2);
                     }
                     _ => {
                         writeln!(f, "{op}")?;

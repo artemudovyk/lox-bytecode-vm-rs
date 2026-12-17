@@ -12,14 +12,18 @@ pub fn compile(src: &str) -> Result<Function, Vec<CompileError>> {
     Ok(compiler.func)
 }
 
-#[allow(clippy::result_large_err)]
+// TODO: Shoved upvalues here as a temporary initial solution while working on closures. Refactor the return type.
+// Probably better to return the entire compiler that will be dissected at the call site instead of this clunky
+// return tuple.
+#[allow(clippy::result_large_err, clippy::type_complexity)]
 fn compile_func_with_lexer<'src>(
     lexer: Lexer<'src>,
     func_name: &str,
-) -> Result<(Lexer<'src>, Function), (Lexer<'src>, Vec<CompileError>)> {
-    let mut compiler = Compiler::with_lexer(lexer, func_name);
+    enclosing: *mut Compiler<'src>,
+) -> Result<(Lexer<'src>, Vec<Upvalue>, Function), (Lexer<'src>, Vec<CompileError>)> {
+    let mut compiler = Compiler::with_lexer(lexer, func_name, enclosing);
     match compiler.compile_func() {
-        Ok(f) => Ok((compiler.lexer, f)),
+        Ok(f) => Ok((compiler.lexer, compiler.upvalues, f)),
         Err(errs) => Err((compiler.lexer, errs)),
     }
 }
@@ -40,6 +44,7 @@ enum FuncType {
 pub struct Compiler<'src> {
     func: Function,
     func_type: FuncType,
+    enclosing: Option<*mut Compiler<'src>>,
     // chunk: Chunk,
     lexer: Lexer<'src>,
     in_class: CurrentClass<'src>,
@@ -51,7 +56,7 @@ pub struct Compiler<'src> {
     /// `0` represents global scope. Everything else - local.
     scope_depth: usize,
     locals: Vec<Local<'src>>,
-    locals_count: usize,
+    upvalues: Vec<Upvalue>,
 }
 
 #[allow(dead_code)]
@@ -60,6 +65,7 @@ impl<'src> Compiler<'src> {
         Self {
             func: Function::new("main".to_owned(), 0),
             func_type: FuncType::Script,
+            enclosing: None,
             // chunk: Chunk::new(),
             lexer: Lexer::new(src),
             in_class: CurrentClass::None,
@@ -73,14 +79,15 @@ impl<'src> Compiler<'src> {
             // local makes it impossible for the user to reference it.
             // TODO: think about the other way to make the first slot to be occupied.
             locals: vec![Local { name: "", depth: 0 }],
-            locals_count: 0,
+            upvalues: Vec::new(),
         }
     }
 
-    fn with_lexer(lexer: Lexer<'src>, func_name: &str) -> Self {
+    fn with_lexer(lexer: Lexer<'src>, func_name: &str, enclosing: *mut Compiler<'src>) -> Self {
         Self {
             func: Function::new(func_name.to_owned(), 0),
             func_type: FuncType::Function,
+            enclosing: Some(enclosing),
             lexer,
             in_class: CurrentClass::None,
             in_var_decl: false,
@@ -93,7 +100,7 @@ impl<'src> Compiler<'src> {
             // local makes it impossible for the user to reference it.
             // TODO: think about the other way to make the first slot to be occupied.
             locals: vec![Local { name: "", depth: 0 }],
-            locals_count: 0,
+            upvalues: Vec::new(),
         }
     }
 
@@ -392,10 +399,15 @@ impl<'src> Compiler<'src> {
                 TokenKind::Keyword(Keyword::Fun) => {
                     self.in_func_decl = true;
                     self.lexer.advance(); // step over `fun` keyword
-                    let (ident, func) = self.parse_function()?;
+                    let (ident, upvalues, func) = self.parse_function()?;
                     let idx = self.push_constant(Value::Function(func));
                     self.emit(OpCode::Closure);
                     self.emit(idx);
+                    self.emit(upvalues.len() as u8);
+                    for i in 0..self.upvalues.len() {
+                        self.emit(if self.upvalues[i].is_local { 1 } else { 0 });
+                        self.emit(self.upvalues[i].idx)
+                    }
                     if self.scope_depth == 0 {
                         self.emit(OpCode::SetGlobal);
                         let idx = self.push_constant(Value::Obj(Obj::String(ident.to_owned())));
@@ -570,17 +582,34 @@ impl<'src> Compiler<'src> {
                     }
                 } else {
                     match self.lexer.peek().kind {
+                        // Assign
                         TokenKind::Eq => {
                             self.lexer.advance(); // consume `=`
                             self.emit_expr(0)?;
-                            self.set_local(token.lexeme)?;
+                            // Determine whether it's a local, closure upvalue or global asignment
+                            if self.in_var_decl || self.resolve_local(token.lexeme).is_some() {
+                                self.set_local(token.lexeme)?;
+                            } else if let Some(upv) = self.resolve_upvalue(token.lexeme) {
+                                self.emit(OpCode::SetUpvalue);
+                                self.emit(upv);
+                            } else {
+                                self.emit(OpCode::SetGlobal);
+                                // PERF: wastes space if variable name already in the constant vec
+                                let global_idx = self.push_constant(Value::Obj(Obj::String(
+                                    token.lexeme.to_owned(),
+                                )));
+                                self.emit(global_idx);
+                            }
                         }
                         _ => {
+                            // Determine whether it's a local, closure upvalue or global read
                             if let Some(local_idx) = self.resolve_local(token.lexeme) {
                                 self.emit(OpCode::GetLocal);
                                 self.emit(local_idx);
+                            } else if let Some(upv) = self.resolve_upvalue(token.lexeme) {
+                                self.emit(OpCode::GetUpvalue);
+                                self.emit(upv);
                             } else {
-                                // Fallback to global
                                 self.emit(OpCode::GetGlobal);
                                 // PERF: wastes space if variable name already in the constant vec
                                 let global_idx = self.push_constant(Value::Obj(Obj::String(
@@ -905,6 +934,7 @@ impl<'src> Compiler<'src> {
 
     fn resolve_local(&self, name: &str) -> Option<u8> {
         // TODO: use take_while()? Probably not.
+        //
         // self.locals always have depth > 0, so we will not hit global scope, and we
         // must follow all the way up the possible scope when resolving a local, so it
         // should be correct to just go in reverse.
@@ -915,6 +945,58 @@ impl<'src> Compiler<'src> {
                 None
             }
         })
+    }
+
+    // Returns an upvalue index.
+    fn resolve_upvalue(&mut self, name: &str) -> Option<u8> {
+        if let Some(enclosing) = self.enclosing {
+            unsafe {
+                let v = (*enclosing)
+                    .locals
+                    .iter()
+                    .enumerate()
+                    .rev()
+                    .find_map(|(i, local)| {
+                        if local.name == name {
+                            Some(i as u8)
+                        } else {
+                            None
+                        }
+                    });
+                if let Some(local) = v {
+                    return self.add_upvalue(local, true);
+                } else if let Some(v) = (*enclosing).resolve_upvalue(name) {
+                    return self.add_upvalue(v, false);
+                }
+            }
+        }
+
+        None
+    }
+
+    fn add_upvalue(&mut self, upvalue: u8, is_local: bool) -> Option<u8> {
+        if self.upvalues.len() >= u8::MAX as usize {
+            self.error(self.new_compile_error(CompileErrorKind::TooManyUpvalues));
+            return None;
+        }
+
+        // Reuse already captured upvalues.
+        if let Some(idx) = self.upvalues.iter().find_map(|v| {
+            if v.is_local && v.idx == upvalue {
+                Some(v.idx)
+            } else {
+                None
+            }
+        }) {
+            return Some(idx);
+        }
+
+        self.upvalues.push(Upvalue {
+            is_local,
+            idx: upvalue,
+        });
+
+        Some(self.upvalues.len() as u8 - 1)
     }
 
     pub fn expr_bp(&mut self, min_bp: u8) -> Result<Expr<'src>, CompileError> {
@@ -1121,19 +1203,20 @@ impl<'src> Compiler<'src> {
     //     Ok(statements)
     // }
 
-    fn parse_function(&mut self) -> Result<(&'src str, Function), CompileError> {
+    fn parse_function(&mut self) -> Result<(&'src str, Vec<Upvalue>, Function), CompileError> {
         let ident = self
             .expect_token(TokenKind::Ident, "Expect identifier.")?
             .lexeme;
-        let func = match compile_func_with_lexer(
+        let (upvalues, func) = match compile_func_with_lexer(
             // Give the lexer so that the the compiler of the nested function can continue from the
             // current position and give back the updated one after it finishes.
             mem::replace(&mut self.lexer, Lexer::new("")),
             ident,
+            self as *mut Compiler<'src>,
         ) {
-            Ok((lexer, func)) => {
+            Ok((lexer, upvalues, func)) => {
                 self.lexer = lexer;
-                func
+                (upvalues, func)
             }
             Err((lexer, mut errs)) => {
                 // Take back the lexer
@@ -1162,7 +1245,7 @@ impl<'src> Compiler<'src> {
         //         lexeme: self.prev_lexeme().unwrap_or("<unknown>").to_owned(),
         //     });
         // }
-        Ok((ident, func))
+        Ok((ident, upvalues, func))
     }
 
     pub fn current_line(&self) -> usize {
@@ -1348,6 +1431,11 @@ impl<'src> TryFrom<Token<'src>> for Atom<'src> {
     fn try_from(value: Token<'src>) -> Result<Self, Self::Error> {
         Self::try_from(&value)
     }
+}
+
+struct Upvalue {
+    is_local: bool,
+    idx: u8,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1544,6 +1632,8 @@ pub enum CompileErrorKind {
     SuperMustBeFollowedByGetExpression,
     #[error("Too many local variables.")]
     TooManyLocals,
+    #[error("Too many upvalues trying to be captured in the closure.")]
+    TooManyUpvalues,
     #[error("Redeclaration of local variables are not allowed.")]
     LocalRedeclarationsNotAllowed,
     #[error("Cannot use undeclared local.")]
@@ -2263,16 +2353,19 @@ fun foo() {
         // main chunk
         let func = compile(src).unwrap();
         let expected = r#"
-0000 4 OP_CLOSURE [0] <fun foo>
-0002 | OP_SET_GLOBAL "foo"
-0004 5 OP_NIL
-0005 | OP_RETURN
+0000 4 OP_CLOSURE [0] <fun foo> 0
+0003 | OP_SET_GLOBAL "foo"
+0005 5 OP_NIL
+0006 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
         assert_eq!(format!("{}", func.chunk), expected);
 
         // foo() chunk
+        let Value::Function(foo) = &func.chunk.constants[0] else {
+            panic!("Unexpected foo type");
+        };
         let expected_foo = r#"
 0000 3 OP_CONSTANT [0] "in foo"
 0002 | OP_PRINT
@@ -2281,10 +2374,7 @@ fun foo() {
 "#
         .strip_prefix("\n")
         .unwrap();
-        let Value::Closure(foo) = &func.chunk.constants[0] else {
-            panic!("Unexpected foo type");
-        };
-        assert_eq!(format!("{}", foo.func.chunk), expected_foo);
+        assert_eq!(format!("{}", foo.chunk), expected_foo);
     }
 
     #[test]
@@ -2298,13 +2388,13 @@ foo();
 "#;
         let func = compile(src).unwrap();
         let expected = r#"
-0000 4 OP_CLOSURE [0] <fun foo>
-0002 | OP_SET_GLOBAL "foo"
-0004 6 OP_GET_GLOBAL "foo"
-0006 | OP_CALL 0
-0008 | OP_POP
-0009 7 OP_NIL
-0010 | OP_RETURN
+0000 4 OP_CLOSURE [0] <fun foo> 0
+0003 | OP_SET_GLOBAL "foo"
+0005 6 OP_GET_GLOBAL "foo"
+0007 | OP_CALL 0
+0009 | OP_POP
+0010 7 OP_NIL
+0011 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -2322,14 +2412,14 @@ hello("Artem");
 "#;
         let func = compile(src).unwrap();
         let expected = r#"
-0000 4 OP_CLOSURE [0] <fun hello>
-0002 | OP_SET_GLOBAL "hello"
-0004 6 OP_GET_GLOBAL "hello"
-0006 | OP_CONSTANT [3] "Artem"
-0008 | OP_CALL 1
-0010 | OP_POP
-0011 7 OP_NIL
-0012 | OP_RETURN
+0000 4 OP_CLOSURE [0] <fun hello> 0
+0003 | OP_SET_GLOBAL "hello"
+0005 6 OP_GET_GLOBAL "hello"
+0007 | OP_CONSTANT [3] "Artem"
+0009 | OP_CALL 1
+0011 | OP_POP
+0012 7 OP_NIL
+0013 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();
@@ -2361,7 +2451,6 @@ fun foo() {
     return false;
 }
 "#;
-        // main chunk
         let func = compile(src).unwrap();
         let expected_foo = r#"
 0000 3 OP_CONSTANT [0] "in foo"
@@ -2371,10 +2460,10 @@ fun foo() {
 "#
         .strip_prefix("\n")
         .unwrap();
-        let Value::Closure(foo) = &func.chunk.constants[0] else {
+        let Value::Function(foo) = &func.chunk.constants[0] else {
             panic!("Unexpected foo type");
         };
-        assert_eq!(format!("{}", foo.func.chunk), expected_foo);
+        assert_eq!(format!("{}", foo.chunk), expected_foo);
     }
 
     #[test]
@@ -2404,10 +2493,10 @@ fun foo() {
 "#
         .strip_prefix("\n")
         .unwrap();
-        let Value::Closure(closure) = &func.chunk.constants[0] else {
+        let Value::Function(closure) = &func.chunk.constants[0] else {
             panic!("Unexpected foo type");
         };
-        assert_eq!(format!("{}", closure.func.chunk), expected_foo);
+        assert_eq!(format!("{}", closure.chunk), expected_foo);
     }
 
     #[test]
@@ -2429,48 +2518,69 @@ return x;
         ));
     }
 
-    //     #[test]
-    //     fn closure() {
-    //         let src = r#"
-    // fun makeClosure(value) {
-    //   fun closure() {
-    //     print value;
-    //   }
-    //   return closure;
-    // }
-    //
-    // var doughnut = makeClosure("doughnut");
-    // var bagel = makeClosure("bagel");
-    // doughnut();
-    // bagel();
-    // "#;
-    //         // main chunk
-    //         let func = compile(src).unwrap();
-    //         let expected = r#"
-    // 0000 7 OP_CONSTANT [0] <fun makeClosure>
-    // 0002 | OP_SET_GLOBAL "makeClosure"
-    // 0004 9 OP_GET_GLOBAL "makeClosure"
-    // 0006 | OP_CONSTANT [1] "dougnut"
-    //
-    // 0004 5 OP_NIL
-    // 0005 | OP_RETURN
-    // "#
-    //         .strip_prefix("\n")
-    //         .unwrap();
-    //         assert_eq!(format!("{}", func.chunk), expected);
-    //
-    //         // foo() chunk
-    //         let expected_foo = r#"
-    // 0000 3 OP_CONSTANT [0] "in foo"
-    // 0002 | OP_PRINT
-    // 0003 4 OP_NIL
-    // 0004 | OP_RETURN
-    // "#
-    //         .strip_prefix("\n")
-    //         .unwrap();
-    //         let Value::Function(foo) = &func.chunk.constants[0] else {
-    //             panic!("Unexpected foo type");
-    //         };
-    //         assert_eq!(format!("{}", foo.chunk), expected_foo);
-    //     }
+    #[test]
+    fn closure() {
+        let src = r#"
+var x = "global";
+fun outer() {
+  var x = "outer";
+  fun inner() {
+    print x;
+  }
+  inner();
+}
+outer();
+"#;
+        // main chunk
+        let func = compile(src).unwrap();
+        let expected = r#"
+0000 2 OP_CONSTANT [0] "global"
+0002 | OP_DEFINE_GLOBAL "x"
+0004 9 OP_CLOSURE [2] <fun outer> 0
+0007 | OP_SET_GLOBAL "outer"
+0009 10 OP_GET_GLOBAL "outer"
+0011 | OP_CALL 0
+0013 | OP_POP
+0014 11 OP_NIL
+0015 | OP_RETURN
+"#
+        .strip_prefix("\n")
+        .unwrap();
+        assert_eq!(format!("{}", func.chunk), expected);
+
+        // makeClosure
+        let Value::Function(outer) = &func.chunk.constants[2] else {
+            panic!("Unexpected outer func type");
+        };
+        let expected_outer = r#"
+0000 4 OP_CONSTANT [0] "outer"
+0002 | OP_SET_LOCAL [1]
+0004 7 OP_CLOSURE [1] <fun inner> 1
+0007 |                upvalue 2
+0009 8 OP_GET_LOCAL [2]
+0011 | OP_CALL 0
+0013 | OP_POP
+0014 9 OP_POP
+0015 | OP_POP
+0016 | OP_NIL
+0017 | OP_RETURN
+"#
+        .strip_prefix("\n")
+        .unwrap();
+        assert_eq!(format!("{}", outer.chunk), expected_outer);
+
+        // closure
+        let Value::Function(inner) = &outer.chunk.constants[1] else {
+            panic!("Unexpected inner func type");
+        };
+        let expected_inner = r#"
+0000 6 OP_GET_UPVALUE [0]
+0002 | OP_PRINT
+0003 7 OP_NIL
+0004 | OP_RETURN
+"#
+        .strip_prefix("\n")
+        .unwrap();
+        assert_eq!(format!("{}", inner.chunk), expected_inner);
+    }
 }
