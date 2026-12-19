@@ -34,6 +34,7 @@ impl Display for Value {
             Self::Closure(closure) => write!(f, "{}", closure.func),
             Self::Obj(obj) => match obj {
                 Obj::String(s) => write!(f, "\"{s}\""),
+                Obj::Upvalue(_) => unreachable!("Not expected to be displayed."),
             },
         }
     }
@@ -129,6 +130,7 @@ impl Not for Value {
 #[derive(Debug, Clone)]
 pub enum Obj {
     String(String),
+    Upvalue(ObjUpvalue),
 }
 
 #[derive(Debug, Clone)]
@@ -185,4 +187,16 @@ impl std::fmt::Display for NativeFunction {
 #[derive(Debug, Clone)]
 pub struct Closure {
     pub(crate) func: Rc<Function>,
+    pub(crate) upvalues: Vec<Rc<ObjUpvalue>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ObjUpvalue {
+    pub(crate) loc: *mut Value,
+}
+
+impl ObjUpvalue {
+    pub fn new(loc: *mut Value) -> Self {
+        Self { loc }
+    }
 }

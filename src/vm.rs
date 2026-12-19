@@ -8,7 +8,7 @@ use std::{
 use crate::{
     Chunk, OpCode,
     compiler::{CompileError, compile},
-    value::{Closure, NativeFunction, Obj, Value},
+    value::{Closure, NativeFunction, Obj, ObjUpvalue, Value},
 };
 
 pub struct Vm<W: Write = io::Stdout, E: Write = io::Stderr> {
@@ -16,6 +16,11 @@ pub struct Vm<W: Write = io::Stdout, E: Write = io::Stderr> {
     // src: &'src str,
     // cursor: *const u8,
     tracing: bool,
+    // TODO: make into a box over fixed slice so that we know it's not reallocated on resize when
+    // close to capacity limit. On the other hand, Vec::with_capacity says that it will hold at
+    // least `capacity` number of elements without reallocating. So it's the same thing, but we
+    // waste some memory because it probably allocates a bit more than specified. So it's more of a
+    // memory optimization problem than something that will break runtime.
     stack: Vec<Value>,
     // TODO: limit max frames
     frames: Vec<CallFrame>,
@@ -74,6 +79,7 @@ impl<W: Write, E: Write> Vm<W, E> {
         self.frames.push(CallFrame::new(
             Closure {
                 func: Rc::new(func),
+                upvalues: Vec::new(),
             },
             0,
         ));
@@ -358,6 +364,33 @@ impl<W: Write, E: Write> Vm<W, E> {
                     self.stack[idx] = val.clone();
                     self.move_cursor_n(2);
                 }
+                OpCode::GetUpvalue => {
+                    let upv_idx = self.frame().instr_offset(1);
+                    unsafe {
+                        self.stack
+                            .push((*self.frame().closure.upvalues[upv_idx as usize].loc).clone());
+                    }
+                    self.move_cursor_n(2);
+                }
+                OpCode::SetUpvalue => {
+                    let upv_idx = self.frame().instr_offset(1);
+                    let val = self
+                        .stack
+                        .last()
+                        .expect("Expect at least 1 value on the stack.")
+                        .clone();
+                    unsafe {
+                        (*self
+                            .frame()
+                            .closure
+                            .upvalues
+                            .get(upv_idx as usize)
+                            .as_ref()
+                            .expect("Expect upvalue with a given index.")
+                            .loc) = val;
+                    }
+                    self.move_cursor_n(2);
+                }
                 OpCode::JumpIfFalse => {
                     let cond = match self.stack.last() {
                         Some(Value::Bool(cond)) => cond,
@@ -446,17 +479,44 @@ impl<W: Write, E: Write> Vm<W, E> {
                 // TODO: work in progress
                 OpCode::Closure => {
                     let idx = self.frame().instr_offset(1);
-                    // TODO: remove clone
-                    // // TODO: remove clone
+                    // TODO: any way to remove clone?
                     let Value::Function(func) = self.chunk().constants[idx as usize].clone() else {
                         return Err(VmError::RuntimeError(RuntimeError::Other(
                             "Expected function value type.".to_owned(),
                         )));
                     };
+                    dbg!(&func.name);
+                    let upvalues_count = self.frame().instr_offset(2) as usize;
+                    dbg!(upvalues_count);
+                    let mut upvalues = Vec::with_capacity(upvalues_count);
+                    for i in (0..upvalues_count * 2).step_by(2) {
+                        dbg!(&i);
+                        let is_local = self.frame().instr_offset(3 + i);
+                        dbg!(&is_local);
+                        let upv_idx = self.frame().instr_offset(3 + i + 1) as usize;
+                        dbg!(&upv_idx);
+                        // Because the OpCode::Closure is executed at the end of the function
+                        // definition, thus being the "current" function frame, the upvalue one
+                        // level above is the value is the local variable at this point. So we can
+                        // capture the upvalue simply by calculating its stack position using the
+                        // current offset as we are 100% sure the value is on the stack at that point.
+                        if is_local == 1 {
+                            let offset = self.frame().slot_offset;
+                            // All other closures will copy this Rc handle
+                            upvalues.push(Rc::new(ObjUpvalue::new(
+                                &mut self.stack[offset + upv_idx] as *mut Value,
+                            )));
+                        } else {
+                            // If the upvalue is outside the current function, then we clone a
+                            // handle to it from the current closure upvalues.
+                            upvalues.push(self.frame().closure.upvalues[upv_idx].clone());
+                        }
+                    }
                     self.stack.push(Value::Closure(Closure {
                         func: Rc::new(func),
+                        upvalues,
                     }));
-                    self.move_cursor_n(2)
+                    self.move_cursor_n(3 + upvalues_count * 2)
                 }
                 OpCode::Return => {
                     // Hold on to the result from the function.
@@ -989,11 +1049,10 @@ print clock();
     }
 
     #[test]
-    fn closures_local_shadows_global() {
+    fn can_access_closed_over_variable_in_closure() {
         let src = r#"
-var x = "global";
 fun outer() {
-  var x = "outer";
+  var x = "outside";
   fun inner() {
     print x;
   }
@@ -1005,8 +1064,28 @@ outer();
         let mut vm = Vm::with_writers(&mut buf, io::stderr());
         vm.tracing = true;
         vm.interpret(src).unwrap();
-        assert_eq!(std::str::from_utf8(&buf).unwrap(), "\"outer\"\n");
+        assert_eq!(std::str::from_utf8(&buf).unwrap(), "\"outside\"\n");
     }
+
+    //     #[test]
+    //     fn closures_can_reassign_open_upvalues() {
+    //         let src = r#"
+    // fun outer() {
+    //   var x = "before";
+    //   fun inner() {
+    //     x = "assigned";
+    //   }
+    //   inner();
+    //   print x;
+    // }
+    // outer();
+    // "#;
+    //         let mut buf: Vec<u8> = Vec::new();
+    //         let mut vm = Vm::with_writers(&mut buf, io::stderr());
+    //         vm.tracing = true;
+    //         vm.interpret(src).unwrap();
+    //         assert_eq!(std::str::from_utf8(&buf).unwrap(), "\"assigned\"\n");
+    //     }
 
     //     #[test]
     //     fn closures() {

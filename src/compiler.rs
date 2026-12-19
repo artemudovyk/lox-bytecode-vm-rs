@@ -400,13 +400,18 @@ impl<'src> Compiler<'src> {
                     self.in_func_decl = true;
                     self.lexer.advance(); // step over `fun` keyword
                     let (ident, upvalues, func) = self.parse_function()?;
+                    dbg!(&ident);
                     let idx = self.push_constant(Value::Function(func));
                     self.emit(OpCode::Closure);
                     self.emit(idx);
                     self.emit(upvalues.len() as u8);
-                    for i in 0..self.upvalues.len() {
-                        self.emit(if self.upvalues[i].is_local { 1 } else { 0 });
-                        self.emit(self.upvalues[i].idx)
+                    dbg!(&upvalues);
+                    if !upvalues.is_empty() {
+                        #[allow(clippy::needless_range_loop)]
+                        for i in 0..upvalues.len() {
+                            self.emit(if upvalues[i].is_local { 1 } else { 0 });
+                            self.emit(upvalues[i].idx);
+                        }
                     }
                     if self.scope_depth == 0 {
                         self.emit(OpCode::SetGlobal);
@@ -1433,6 +1438,7 @@ impl<'src> TryFrom<Token<'src>> for Atom<'src> {
     }
 }
 
+#[derive(Debug, Clone)]
 struct Upvalue {
     is_local: bool,
     idx: u8,
@@ -2556,14 +2562,15 @@ outer();
 0000 4 OP_CONSTANT [0] "outer"
 0002 | OP_SET_LOCAL [1]
 0004 7 OP_CLOSURE [1] <fun inner> 1
-0007 |                upvalue 2
-0009 8 OP_GET_LOCAL [2]
-0011 | OP_CALL 0
-0013 | OP_POP
-0014 9 OP_POP
+0007 |                local 1
+0009 | OP_SET_LOCAL [2]
+0011 8 OP_GET_LOCAL [2]
+0013 | OP_CALL 0
 0015 | OP_POP
-0016 | OP_NIL
-0017 | OP_RETURN
+0016 9 OP_POP
+0017 | OP_POP
+0018 | OP_NIL
+0019 | OP_RETURN
 "#
         .strip_prefix("\n")
         .unwrap();

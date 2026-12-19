@@ -212,18 +212,20 @@ impl Chunk {
                     println!("{op:<16} [{idx}] {val:>4}");
                     *offset += 2;
                 }
-                OpCode::DefineGlobal
-                | OpCode::GetGlobal
-                | OpCode::SetGlobal
-                | OpCode::GetUpvalue => {
+                OpCode::DefineGlobal | OpCode::GetGlobal | OpCode::SetGlobal => {
                     let idx = self.code[*offset + 1];
                     let ident = &self.constants[idx as usize];
                     println!("{op:<16} {ident:>4}");
                     *offset += 2;
                 }
-                OpCode::GetLocal | OpCode::SetLocal | OpCode::SetUpvalue => {
+                OpCode::GetLocal | OpCode::SetLocal => {
                     let local_slot = self.code[*offset + 1];
                     println!("{op:<16} [{local_slot}]");
+                    *offset += 2;
+                }
+                OpCode::SetUpvalue | OpCode::GetUpvalue => {
+                    let idx = self.code[*offset + 1];
+                    println!("{op:<16} [{idx}]");
                     *offset += 2;
                 }
                 OpCode::JumpIfFalse | OpCode::Jump | OpCode::Loop => {
@@ -239,8 +241,6 @@ impl Chunk {
                     *offset += 2;
                 }
                 OpCode::Closure => {
-                    todo!();
-
                     let idx = self.code[*offset + 1];
                     let upvalues_len = self.code[*offset + 2] as usize;
                     let func = &self.constants[idx as usize];
@@ -261,7 +261,7 @@ impl Chunk {
                         );
                         i += 2;
                     }
-                    *offset += dbg!(3 + upvalues_len * 2);
+                    *offset += 3 + upvalues_len * 2;
                 }
                 _ => {
                     println!("{op}");
@@ -358,7 +358,7 @@ impl Display for Chunk {
                             )?;
                             i += 2;
                         }
-                        offset += dbg!(3 + upvalues_len * 2);
+                        offset += 3 + upvalues_len * 2;
                     }
                     _ => {
                         writeln!(f, "{op}")?;
