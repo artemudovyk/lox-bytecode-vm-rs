@@ -1067,6 +1067,26 @@ outer();
         assert_eq!(std::str::from_utf8(&buf).unwrap(), "\"outside\"\n");
     }
 
+    #[test]
+    fn closure_global_var_shadowing() {
+        let src = r#"
+var x = "global";
+fun outer() {
+  var x = "outer";
+  fun inner() {
+    print x;
+  }
+  inner();
+}
+outer();
+"#;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut vm = Vm::with_writers(&mut buf, io::stderr());
+        vm.tracing = true;
+        vm.interpret(src).unwrap();
+        assert_eq!(std::str::from_utf8(&buf).unwrap(), "\"outer\"\n");
+    }
+
     //     #[test]
     //     fn closures_can_reassign_open_upvalues() {
     //         let src = r#"
