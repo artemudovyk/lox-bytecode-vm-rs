@@ -31,6 +31,21 @@ fn compile_func_with_lexer<'src>(
 pub(crate) struct Local<'src> {
     name: &'src str,
     depth: usize,
+    captured: bool,
+}
+
+impl<'src> Local<'src> {
+    fn new(name: &'src str, depth: usize) -> Self {
+        Self {
+            name,
+            depth,
+            captured: false,
+        }
+    }
+
+    fn capture(&mut self) {
+        self.captured = true;
+    }
 }
 
 enum FuncType {
@@ -78,7 +93,7 @@ impl<'src> Compiler<'src> {
             // First slot in the locals vec is pre-allocated for VM-purposes. Empty name of the
             // local makes it impossible for the user to reference it.
             // TODO: think about the other way to make the first slot to be occupied.
-            locals: vec![Local { name: "", depth: 0 }],
+            locals: vec![Local::new("", 0)],
             upvalues: Vec::new(),
         }
     }
@@ -99,7 +114,7 @@ impl<'src> Compiler<'src> {
             // First slot in the locals vec is pre-allocated for VM-purposes. Empty name of the
             // local makes it impossible for the user to reference it.
             // TODO: think about the other way to make the first slot to be occupied.
-            locals: vec![Local { name: "", depth: 0 }],
+            locals: vec![Local::new("", 0)],
             upvalues: Vec::new(),
         }
     }
@@ -141,10 +156,7 @@ impl<'src> Compiler<'src> {
             let t = self.lexer.next_token();
             match t.kind {
                 TokenKind::Ident => {
-                    self.locals.push(Local {
-                        name: t.lexeme,
-                        depth: self.scope_depth,
-                    });
+                    self.locals.push(Local::new(t.lexeme, self.scope_depth));
                     self.func.arity += 1;
                     if matches!(self.lexer.peek().kind, TokenKind::Ident) {
                         self.error(
@@ -887,8 +899,12 @@ impl<'src> Compiler<'src> {
     fn end_scope(&mut self) {
         self.scope_depth -= 1;
 
-        while self.locals.pop_if(|v| v.depth > self.scope_depth).is_some() {
-            self.emit(OpCode::Pop);
+        while let Some(local) = self.locals.pop_if(|v| v.depth > self.scope_depth) {
+            if local.captured {
+                self.emit(OpCode::CloseUpvalue)
+            } else {
+                self.emit(OpCode::Pop);
+            }
         }
     }
 
@@ -909,10 +925,7 @@ impl<'src> Compiler<'src> {
                 return Err(self.new_compile_error(CompileErrorKind::LocalRedeclarationsNotAllowed));
             }
 
-            self.locals.push(Local {
-                name,
-                depth: self.scope_depth,
-            });
+            self.locals.push(Local::new(name, self.scope_depth));
             self.emit(OpCode::SetLocal);
             self.emit((self.locals.len() - 1) as u8);
 
@@ -969,6 +982,7 @@ impl<'src> Compiler<'src> {
                         }
                     });
                 if let Some(local) = v {
+                    (&mut (*enclosing).locals)[local as usize].captured = true;
                     return self.add_upvalue(local, true);
                 } else if let Some(v) = (*enclosing).resolve_upvalue(name) {
                     return self.add_upvalue(v, false);

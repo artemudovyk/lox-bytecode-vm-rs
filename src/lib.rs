@@ -39,6 +39,7 @@ pub enum OpCode {
     Loop,
     Call,
     Closure,
+    CloseUpvalue,
 }
 
 impl TryFrom<u8> for OpCode {
@@ -74,6 +75,7 @@ impl TryFrom<u8> for OpCode {
             x if x == OpCode::Loop as u8 => Ok(OpCode::Loop),
             x if x == OpCode::Call as u8 => Ok(OpCode::Call),
             x if x == OpCode::Closure as u8 => Ok(OpCode::Closure),
+            x if x == OpCode::CloseUpvalue as u8 => Ok(OpCode::CloseUpvalue),
             _ => Err(()),
         }
     }
@@ -116,6 +118,7 @@ impl Display for OpCode {
             Self::Loop => write!(f, "OP_LOOP"),
             Self::Call => write!(f, "OP_CALL"),
             Self::Closure => write!(f, "OP_CLOSURE"),
+            Self::CloseUpvalue => write!(f, "OP_CLOSE_UPVALUE"),
         }
     }
 }

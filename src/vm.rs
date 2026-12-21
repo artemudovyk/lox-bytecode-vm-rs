@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     collections::HashMap,
     io::{self, Write},
     rc::Rc,
@@ -8,7 +9,7 @@ use std::{
 use crate::{
     Chunk, OpCode,
     compiler::{CompileError, compile},
-    value::{Closure, NativeFunction, Obj, ObjUpvalue, Value},
+    value::{Closure, NativeFunction, Obj, ObjUpvalue, UpvalueLoc, Value},
 };
 
 pub struct Vm<W: Write = io::Stdout, E: Write = io::Stderr> {
@@ -27,6 +28,7 @@ pub struct Vm<W: Write = io::Stdout, E: Write = io::Stderr> {
     writer: W,
     error_writer: E,
     globals: HashMap<String, Value>,
+    open_upvalues: Vec<Rc<RefCell<ObjUpvalue>>>,
 }
 
 impl Vm<io::Stdout> {
@@ -57,6 +59,7 @@ impl<W: Write, E: Write> Vm<W, E> {
             writer,
             error_writer,
             globals,
+            open_upvalues: Vec::new(),
         }
     }
 
@@ -366,10 +369,8 @@ impl<W: Write, E: Write> Vm<W, E> {
                 }
                 OpCode::GetUpvalue => {
                     let upv_idx = self.frame().instr_offset(1);
-                    unsafe {
-                        self.stack
-                            .push((*self.frame().closure.upvalues[upv_idx as usize].loc).clone());
-                    }
+                    let v = (*self.frame().closure.upvalues[upv_idx as usize].borrow().loc).clone();
+                    self.stack.push(v);
                     self.move_cursor_n(2);
                 }
                 OpCode::SetUpvalue => {
@@ -379,16 +380,15 @@ impl<W: Write, E: Write> Vm<W, E> {
                         .last()
                         .expect("Expect at least 1 value on the stack.")
                         .clone();
-                    unsafe {
-                        (*self
-                            .frame()
-                            .closure
-                            .upvalues
-                            .get(upv_idx as usize)
-                            .as_ref()
-                            .expect("Expect upvalue with a given index.")
-                            .loc) = val;
-                    }
+                    self.frame()
+                        .closure
+                        .upvalues
+                        .get(upv_idx as usize)
+                        .as_ref()
+                        .expect("Expect upvalue with a given index.")
+                        .borrow_mut()
+                        .loc
+                        .set(val);
                     self.move_cursor_n(2);
                 }
                 OpCode::JumpIfFalse => {
@@ -502,10 +502,22 @@ impl<W: Write, E: Write> Vm<W, E> {
                         // current offset as we are 100% sure the value is on the stack at that point.
                         if is_local == 1 {
                             let offset = self.frame().slot_offset;
-                            // All other closures will copy this Rc handle
-                            upvalues.push(Rc::new(ObjUpvalue::new(
-                                &mut self.stack[offset + upv_idx] as *mut Value,
-                            )));
+                            let loc = &mut self.stack[offset + upv_idx] as *mut Value;
+                            // If there's already an existing open upvalue created by another
+                            // closure targeting the same slot (local variable), reuse it instead of
+                            // creating another upvalue so that changes made from one closure are
+                            // visible to the other one.
+                            if let Some(existing_obj_upvalue) =
+                                self.open_upvalues.iter().find(|v| v.borrow().loc == loc)
+                            {
+                                upvalues.push(existing_obj_upvalue.clone())
+                            } else {
+                                // All other closures will copy this Rc handle
+                                let obj_upvalue = Rc::new(RefCell::new(ObjUpvalue::new(loc)));
+                                upvalues.push(obj_upvalue.clone());
+                                // Remember the opened upvalue.
+                                self.open_upvalues.push(obj_upvalue)
+                            }
                         } else {
                             // If the upvalue is outside the current function, then we clone a
                             // handle to it from the current closure upvalues.
@@ -518,12 +530,21 @@ impl<W: Write, E: Write> Vm<W, E> {
                     }));
                     self.move_cursor_n(3 + upvalues_count * 2)
                 }
+                OpCode::CloseUpvalue => {
+                    // PERF: if we close a single upvalue then the traversal over entire
+                    // self.open_upvalues is wasteful.
+                    self.close_upvalues(self.stack.len() - 1);
+                    self.stack.pop();
+                    self.move_cursor();
+                }
                 OpCode::Return => {
                     // Hold on to the result from the function.
                     let result = self
                         .stack
                         .pop()
                         .expect("Function must have a return value.");
+
+                    self.close_upvalues(self.frame().slot_offset);
 
                     // Clean up the stack from the last function call.
                     self.stack.truncate(self.frame().slot_offset);
@@ -552,6 +573,37 @@ impl<W: Write, E: Write> Vm<W, E> {
 
     fn back_cursor_n(&mut self, n: usize) {
         self.frame_mut().ip -= n;
+    }
+
+    fn close_upvalues(&mut self, top_slot: usize) {
+        let top = &mut self.stack[top_slot] as *mut Value;
+        let mut ids_to_remove = Vec::new();
+        if !self.open_upvalues.is_empty() {
+            for i in 0..self.open_upvalues.len() {
+                let v = &mut self.open_upvalues[i].borrow_mut();
+                if v.loc > top {
+                    match &v.loc {
+                        UpvalueLoc::Heap(_) => {
+                            panic!(
+                                "Heap hoisted upvalue should've been popped from this vec already."
+                            )
+                        }
+                        UpvalueLoc::Stack(_) => {
+                            v.hoist_to_heap();
+                            ids_to_remove.push(i)
+                        }
+                    }
+                }
+            }
+        }
+        // Reduce the amount of shifting by removing starting from the items closer to the end.
+        // PERF: Shifts are still could impact the perfromance and using a different data structure
+        // or use ordered inserts to the vector to avoid randomized removals in the middle of the vec.
+        // But ordered inserts to the vec move shifts from removal to insert, so not much would be gained.
+        // For now the current implementation is good enough.
+        for i in ids_to_remove.iter().rev() {
+            self.open_upvalues.remove(*i);
+        }
     }
 }
 
@@ -1087,45 +1139,70 @@ outer();
         assert_eq!(std::str::from_utf8(&buf).unwrap(), "\"outer\"\n");
     }
 
-    //     #[test]
-    //     fn closures_can_reassign_open_upvalues() {
-    //         let src = r#"
-    // fun outer() {
-    //   var x = "before";
-    //   fun inner() {
-    //     x = "assigned";
-    //   }
-    //   inner();
-    //   print x;
-    // }
-    // outer();
-    // "#;
-    //         let mut buf: Vec<u8> = Vec::new();
-    //         let mut vm = Vm::with_writers(&mut buf, io::stderr());
-    //         vm.tracing = true;
-    //         vm.interpret(src).unwrap();
-    //         assert_eq!(std::str::from_utf8(&buf).unwrap(), "\"assigned\"\n");
-    //     }
+    #[test]
+    fn closure_holds_onto_variables_after_enclosing_fn_finished() {
+        let src = r#"
+fun outer() {
+  var x = "outer";
+  fun inner() {
+    print x;
+  }
 
-    //     #[test]
-    //     fn closures() {
-    //         let src = r#"
-    // fun makeClosure(value) {
-    //   fun closure() {
-    //     print value;
-    //   }
-    //   return closure;
-    // }
-    //
-    // var doughnut = makeClosure("doughnut");
-    // var bagel = makeClosure("bagel");
-    // doughnut();
-    // bagel();
-    // "#;
-    //         let mut buf: Vec<u8> = Vec::new();
-    //         let mut vm = Vm::with_writers(&mut buf, io::stderr());
-    //         vm.tracing = true;
-    //         vm.interpret(src).unwrap();
-    //         assert_eq!(std::str::from_utf8(&buf).unwrap(), "\"outer\"\n");
-    //     }
+  return inner;
+}
+
+var closure = outer();
+closure();
+"#;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut vm = Vm::with_writers(&mut buf, io::stderr());
+        vm.tracing = true;
+        vm.interpret(src).unwrap();
+        assert_eq!(std::str::from_utf8(&buf).unwrap(), "\"outer\"\n");
+    }
+
+    #[test]
+    fn closures_can_reassign_open_upvalues() {
+        let src = r#"
+    fun outer() {
+      var x = "before";
+      fun inner() {
+        x = "assigned";
+      }
+      inner();
+      print x;
+    }
+    outer();
+    "#;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut vm = Vm::with_writers(&mut buf, io::stderr());
+        vm.tracing = true;
+        vm.interpret(src).unwrap();
+        assert_eq!(std::str::from_utf8(&buf).unwrap(), "\"assigned\"\n");
+    }
+
+    #[test]
+    fn different_closures_generated_from_the_same_function_are_independent() {
+        let src = r#"
+    fun makeClosure(value) {
+      fun closure() {
+        print value;
+      }
+      return closure;
+    }
+
+    var doughnut = makeClosure("doughnut");
+    var bagel = makeClosure("bagel");
+    doughnut();
+    bagel();
+    "#;
+        let mut buf: Vec<u8> = Vec::new();
+        let mut vm = Vm::with_writers(&mut buf, io::stderr());
+        vm.tracing = true;
+        vm.interpret(src).unwrap();
+        assert_eq!(
+            std::str::from_utf8(&buf).unwrap(),
+            "\"doughnut\"\n\"bagel\"\n"
+        );
+    }
 }

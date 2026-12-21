@@ -1,6 +1,7 @@
 use std::{
+    cell::RefCell,
     fmt::Display,
-    ops::{Add, Div, Mul, Neg, Not, Sub},
+    ops::{Add, Deref, Div, Mul, Neg, Not, Sub},
     rc::Rc,
 };
 
@@ -187,16 +188,85 @@ impl std::fmt::Display for NativeFunction {
 #[derive(Debug, Clone)]
 pub struct Closure {
     pub(crate) func: Rc<Function>,
-    pub(crate) upvalues: Vec<Rc<ObjUpvalue>>,
+    pub(crate) upvalues: Vec<Rc<RefCell<ObjUpvalue>>>,
 }
 
 #[derive(Debug, Clone)]
 pub struct ObjUpvalue {
-    pub(crate) loc: *mut Value,
+    pub(crate) loc: UpvalueLoc,
 }
 
 impl ObjUpvalue {
     pub fn new(loc: *mut Value) -> Self {
-        Self { loc }
+        Self {
+            loc: UpvalueLoc::Stack(loc),
+        }
+    }
+
+    pub fn hoist_to_heap(&mut self) {
+        match self.loc {
+            UpvalueLoc::Heap(_) => panic!("Upvalue on the heap already."),
+            UpvalueLoc::Stack(ptr) => unsafe {
+                self.loc = UpvalueLoc::Heap(Box::new((*ptr).to_owned()));
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum UpvalueLoc {
+    Stack(*mut Value),
+    Heap(Box<Value>),
+}
+
+impl UpvalueLoc {
+    pub(crate) fn set(&mut self, value: Value) {
+        match self {
+            Self::Stack(ptr) => unsafe {
+                **ptr = value;
+            },
+            Self::Heap(v) => {
+                **v = value;
+            }
+        }
+    }
+}
+
+impl Deref for UpvalueLoc {
+    type Target = Value;
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Stack(ptr) => unsafe { ptr.as_ref_unchecked() },
+            Self::Heap(v) => v.as_ref(),
+        }
+    }
+}
+
+impl PartialEq for UpvalueLoc {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Stack(s1), Self::Stack(s2)) => s1 == s2,
+            (Self::Heap(h1), Self::Heap(h2)) => h1 == h2,
+            _ => false,
+        }
+    }
+}
+
+impl PartialEq<*mut Value> for UpvalueLoc {
+    fn eq(&self, other: &*mut Value) -> bool {
+        match self {
+            Self::Stack(v) => v == other,
+            _ => false,
+        }
+    }
+}
+
+impl PartialOrd<*mut Value> for UpvalueLoc {
+    fn partial_cmp(&self, other: &*mut Value) -> Option<std::cmp::Ordering> {
+        match self {
+            Self::Stack(v) => Some(v.cmp(other)),
+            _ => None,
+        }
     }
 }
