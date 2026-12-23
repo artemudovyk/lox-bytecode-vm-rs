@@ -1,11 +1,15 @@
 use std::{
     cell::RefCell,
     fmt::Display,
-    ops::{Add, Deref, Div, Mul, Neg, Not, Sub},
+    ops::{Deref, Div, Mul, Neg, Not, Sub},
     rc::Rc,
 };
 
-use crate::{Chunk, vm::RuntimeError};
+use crate::{
+    Chunk,
+    memory::{Heap, ObjId},
+    vm::RuntimeError,
+};
 
 #[derive(Debug, Clone)]
 pub enum Value {
@@ -15,7 +19,54 @@ pub enum Value {
     Function(Function),
     NativeFunction(NativeFunction),
     Closure(Closure),
-    Obj(Obj),
+    Obj(ObjId),
+}
+
+impl Value {
+    pub(crate) fn display(&self, f: &mut std::fmt::Formatter<'_>, heap: &Heap) -> std::fmt::Result {
+        match self {
+            Self::Number(n) => {
+                if n.trunc() != *n {
+                    write!(f, "{n}")
+                } else {
+                    write!(f, "{n}.0")
+                }
+            }
+            Self::Bool(b) => write!(f, "{b}"),
+            Self::Nil => write!(f, "nil"),
+            Self::Function(fun) => write!(f, "{}", fun),
+            Self::NativeFunction(nfun) => write!(f, "{}", nfun),
+            Self::Closure(closure) => write!(f, "{}", closure.func),
+            // Self::Obj(id) => write!(f, "<obj {}>", id),
+            Self::Obj(obj_id) => {
+                let obj = heap.get(obj_id).expect("Should be a value.");
+                match obj {
+                    Obj::String(s) => write!(f, "\"{s}\""),
+                    Obj::Upvalue(_) => unreachable!("Not expected to be displayed."),
+                }
+            }
+        }
+    }
+
+    pub(crate) fn add(self, rhs: Self, heap: &mut Heap) -> Result<Self, RuntimeError> {
+        match (self, rhs) {
+            (Self::Number(a), Self::Number(b)) => Ok(Self::Number(a + b)),
+            // TODO: handle a case when the right side is upvalue?
+            (Self::Obj(obj_id_a), Self::Obj(obj_id_b)) => {
+                let obj_a = heap.get(&obj_id_a).expect("Should be a value");
+                let obj_b = heap.get(&obj_id_b).expect("Should be a value");
+                match (obj_a, obj_b) {
+                    (Obj::String(a), Obj::String(b)) => {
+                        let obj = Obj::String(format!("{a}{b}"));
+                        let obj_id = heap.allocate(obj);
+                        Ok(Self::Obj(obj_id))
+                    }
+                    _ => Err(RuntimeError::UnsupportedOperands),
+                }
+            }
+            _ => Err(RuntimeError::UnsupportedOperands),
+        }
+    }
 }
 
 impl Display for Value {
@@ -33,10 +84,7 @@ impl Display for Value {
             Self::Function(fun) => write!(f, "{}", fun),
             Self::NativeFunction(nfun) => write!(f, "{}", nfun),
             Self::Closure(closure) => write!(f, "{}", closure.func),
-            Self::Obj(obj) => match obj {
-                Obj::String(s) => write!(f, "\"{s}\""),
-                Obj::Upvalue(_) => unreachable!("Not expected to be displayed."),
-            },
+            Self::Obj(obj_id) => write!(f, "{}", obj_id),
         }
     }
 }
@@ -46,19 +94,6 @@ impl Neg for Value {
     fn neg(self) -> Self::Output {
         match self {
             Self::Number(n) => Ok(Self::Number(-n)),
-            _ => Err(RuntimeError::UnsupportedOperands),
-        }
-    }
-}
-
-impl Add for Value {
-    type Output = Result<Self, RuntimeError>;
-    fn add(self, rhs: Self) -> Self::Output {
-        match (self, rhs) {
-            (Self::Number(a), Self::Number(b)) => Ok(Self::Number(a + b)),
-            (Self::Obj(Obj::String(a)), Self::Obj(Obj::String(b))) => {
-                Ok(Self::Obj(Obj::String(format!("{a}{b}"))))
-            }
             _ => Err(RuntimeError::UnsupportedOperands),
         }
     }

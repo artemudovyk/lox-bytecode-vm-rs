@@ -3,6 +3,7 @@ use std::fmt::Display;
 
 pub mod compiler;
 pub mod lexer;
+pub mod memory;
 pub mod value;
 pub mod vm;
 
