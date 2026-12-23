@@ -3,92 +3,57 @@ use std::mem;
 use crate::{
     OpCode,
     lexer::{Keyword, Lexer, Literal, Token, TokenKind},
+    memory::Heap,
     value::{Function, Obj, Value},
 };
 
-pub fn compile(src: &str) -> Result<Function, Vec<CompileError>> {
-    let mut compiler = Compiler::new(src);
+pub(crate) fn compile(src: &str, heap: &mut Heap) -> Result<Function, Vec<CompileError>> {
+    let mut compiler = Compiler::new(src, heap);
     compiler.run()?;
-    Ok(compiler.func)
+    Ok(compiler.current.func)
 }
 
 // TODO: Shoved upvalues here as a temporary initial solution while working on closures. Refactor the return type.
 // Probably better to return the entire compiler that will be dissected at the call site instead of this clunky
 // return tuple.
-#[allow(clippy::result_large_err, clippy::type_complexity)]
-fn compile_func_with_lexer<'src>(
-    lexer: Lexer<'src>,
-    func_name: &str,
-    enclosing: *mut Compiler<'src>,
-) -> Result<(Lexer<'src>, Vec<Upvalue>, Function), (Lexer<'src>, Vec<CompileError>)> {
-    let mut compiler = Compiler::with_lexer(lexer, func_name, enclosing);
-    match compiler.compile_func() {
-        Ok(f) => Ok((compiler.lexer, compiler.upvalues, f)),
-        Err(errs) => Err((compiler.lexer, errs)),
-    }
-}
+//
+// #[allow(clippy::result_large_err, clippy::type_complexity)]
+// fn compile_func_with_lexer<'src>(
+//     lexer: Lexer<'src>,
+//     func_name: &str,
+//     enclosing: *mut Compiler<'src>,
+// ) -> Result<(Lexer<'src>, Vec<Upvalue>, Function), (Lexer<'src>, Vec<CompileError>)> {
+//     let mut compiler = Compiler::with_lexer(lexer, func_name, enclosing);
+//     match compiler.compile_func() {
+//         Ok(f) => Ok((compiler.lexer, compiler.upvalues, f)),
+//         Err(errs) => Err((compiler.lexer, errs)),
+//     }
+// }
 
-pub(crate) struct Local<'src> {
-    name: &'src str,
-    depth: usize,
-    captured: bool,
-}
-
-impl<'src> Local<'src> {
-    fn new(name: &'src str, depth: usize) -> Self {
-        Self {
-            name,
-            depth,
-            captured: false,
-        }
-    }
-
-    fn capture(&mut self) {
-        self.captured = true;
-    }
-}
-
-enum FuncType {
-    /// Represents an implicit "main" function the global scope is wrapped in.
-    Script,
-    /// Any explicit function in the code.
-    Function,
-}
-
-#[allow(dead_code)]
-pub struct Compiler<'src> {
+struct FuncState<'src> {
     func: Function,
     func_type: FuncType,
-    enclosing: Option<*mut Compiler<'src>>,
-    // chunk: Chunk,
-    lexer: Lexer<'src>,
     in_class: CurrentClass<'src>,
     in_var_decl: bool,
     in_func_decl: bool,
-    cur_func: Option<&'src str>,
-    panic_mode: bool,
-    errors: Vec<CompileError>,
+    // cur_func: Option<&'src str>,
+    // TODO: no longer needed? Because first function in the Compiler is the global scope
+    //
     /// `0` represents global scope. Everything else - local.
     scope_depth: usize,
     locals: Vec<Local<'src>>,
     upvalues: Vec<Upvalue>,
 }
 
-#[allow(dead_code)]
-impl<'src> Compiler<'src> {
-    pub fn new(src: &'src str) -> Self {
+impl<'src> FuncState<'src> {
+    fn new(name: &'src str, arity: usize, func_type: FuncType) -> Self {
         Self {
-            func: Function::new("main".to_owned(), 0),
-            func_type: FuncType::Script,
-            enclosing: None,
-            // chunk: Chunk::new(),
-            lexer: Lexer::new(src),
+            func: Function::new(name.to_owned(), arity),
+            func_type,
             in_class: CurrentClass::None,
             in_var_decl: false,
             in_func_decl: false,
-            cur_func: None,
-            panic_mode: false,
-            errors: Vec::new(),
+            // cur_func: None,
             scope_depth: 0,
             // First slot in the locals vec is pre-allocated for VM-purposes. Empty name of the
             // local makes it impossible for the user to reference it.
@@ -97,25 +62,28 @@ impl<'src> Compiler<'src> {
             upvalues: Vec::new(),
         }
     }
+}
 
-    fn with_lexer(lexer: Lexer<'src>, func_name: &str, enclosing: *mut Compiler<'src>) -> Self {
+#[allow(dead_code)]
+pub(crate) struct Compiler<'src, 'heap> {
+    current: FuncState<'src>,
+    enclosing: Vec<FuncState<'src>>,
+    lexer: Lexer<'src>,
+    panic_mode: bool,
+    errors: Vec<CompileError>,
+    heap: &'heap mut Heap,
+}
+
+#[allow(dead_code)]
+impl<'src, 'heap> Compiler<'src, 'heap> {
+    pub fn new(src: &'src str, heap: &'heap mut Heap) -> Self {
         Self {
-            func: Function::new(func_name.to_owned(), 0),
-            func_type: FuncType::Function,
-            enclosing: Some(enclosing),
-            lexer,
-            in_class: CurrentClass::None,
-            in_var_decl: false,
-            in_func_decl: false,
-            cur_func: None,
+            current: FuncState::new("main", 0, FuncType::Script),
+            enclosing: Vec::new(),
+            lexer: Lexer::new(src),
             panic_mode: false,
             errors: Vec::new(),
-            scope_depth: 0,
-            // First slot in the locals vec is pre-allocated for VM-purposes. Empty name of the
-            // local makes it impossible for the user to reference it.
-            // TODO: think about the other way to make the first slot to be occupied.
-            locals: vec![Local::new("", 0)],
-            upvalues: Vec::new(),
+            heap,
         }
     }
 
@@ -156,8 +124,10 @@ impl<'src> Compiler<'src> {
             let t = self.lexer.next_token();
             match t.kind {
                 TokenKind::Ident => {
-                    self.locals.push(Local::new(t.lexeme, self.scope_depth));
-                    self.func.arity += 1;
+                    self.current
+                        .locals
+                        .push(Local::new(t.lexeme, self.current.scope_depth));
+                    self.current.func.arity += 1;
                     if matches!(self.lexer.peek().kind, TokenKind::Ident) {
                         self.error(
                             self.new_compile_error(CompileErrorKind::MissingCommaBetweenParameters),
@@ -182,7 +152,7 @@ impl<'src> Compiler<'src> {
         }
         self.block();
         // Implicit return from a function.
-        if !self.func.chunk.at_return() {
+        if !self.current.func.chunk.at_return() {
             self.emit(OpCode::Nil);
             self.emit(OpCode::Return);
         }
@@ -192,7 +162,7 @@ impl<'src> Compiler<'src> {
             return Err(mem::take(&mut self.errors));
         }
 
-        Ok(mem::take(&mut self.func))
+        Ok(mem::take(&mut self.current.func))
     }
 
     fn error(&mut self, e: CompileError) {
@@ -231,7 +201,7 @@ impl<'src> Compiler<'src> {
                 }
                 TokenKind::Keyword(Keyword::Var) => {
                     self.lexer.advance(); // Consume `var` keyword
-                    self.in_var_decl = true;
+                    self.current.in_var_decl = true;
                     let ident = self.expect_token(TokenKind::Ident, "Expect identifier.")?;
                     match self.lexer.peek().kind {
                         TokenKind::Eq => {
@@ -245,20 +215,20 @@ impl<'src> Compiler<'src> {
                         TokenKind::Semicolon,
                         "Expect ';' at the end of a variable declaration.",
                     )?;
-                    if self.scope_depth == 0 {
+                    if self.current.scope_depth == 0 {
                         self.emit(OpCode::DefineGlobal);
-                        let idx =
-                            self.push_constant(Value::Obj(Obj::String(ident.lexeme.to_owned())));
+                        let obj_id = self.heap.allocate(Obj::String(ident.lexeme.to_owned()));
+                        let idx = self.push_constant(Value::Obj(obj_id));
                         self.emit(idx);
                     } else {
                         self.set_local(ident.lexeme)?;
                     }
-                    self.in_var_decl = false;
+                    self.current.in_var_decl = false;
                     return Ok(Some(true));
                 }
                 TokenKind::Keyword(Keyword::Return) => {
                     self.lexer.advance();
-                    if matches!(self.func_type, FuncType::Script) {
+                    if matches!(self.current.func_type, FuncType::Script) {
                         return Err(
                             self.new_compile_error(CompileErrorKind::ReturnFromTopLevelNotAllowed)
                         );
@@ -409,30 +379,21 @@ impl<'src> Compiler<'src> {
                     // continue;
                 }
                 TokenKind::Keyword(Keyword::Fun) => {
-                    self.in_func_decl = true;
+                    self.current.in_func_decl = true;
                     self.lexer.advance(); // step over `fun` keyword
-                    let (ident, upvalues, func) = self.parse_function()?;
-                    dbg!(&ident);
-                    let idx = self.push_constant(Value::Function(func));
-                    self.emit(OpCode::Closure);
-                    self.emit(idx);
-                    self.emit(upvalues.len() as u8);
-                    dbg!(&upvalues);
-                    if !upvalues.is_empty() {
-                        #[allow(clippy::needless_range_loop)]
-                        for i in 0..upvalues.len() {
-                            self.emit(if upvalues[i].is_local { 1 } else { 0 });
-                            self.emit(upvalues[i].idx);
-                        }
-                    }
-                    if self.scope_depth == 0 {
+                    let ident = self
+                        .expect_token(TokenKind::Ident, "Expect identifier.")?
+                        .lexeme;
+                    self.parse_function(ident)?;
+                    if self.current.scope_depth == 0 {
                         self.emit(OpCode::SetGlobal);
-                        let idx = self.push_constant(Value::Obj(Obj::String(ident.to_owned())));
+                        let obj_id = self.heap.allocate(Obj::String(ident.to_owned()));
+                        let idx = self.push_constant(Value::Obj(obj_id));
                         self.emit(idx);
                     } else {
                         self.set_local(ident)?;
                     }
-                    self.in_func_decl = false;
+                    self.current.in_func_decl = false;
                     return Ok(Some(true));
                     // return Ok(Some(func));
                 }
@@ -494,7 +455,7 @@ impl<'src> Compiler<'src> {
                     // }
 
                     // Implicit return if encountered end of file - only at the end of the main script.
-                    if !self.func.chunk.at_return() {
+                    if !self.current.func.chunk.at_return() {
                         self.emit(OpCode::Nil);
                         self.emit(OpCode::Return);
                     }
@@ -515,16 +476,19 @@ impl<'src> Compiler<'src> {
     }
 
     fn emit<T: Into<u8>>(&mut self, code: T) {
-        self.func.chunk.push(code.into(), self.lexer.current_line());
+        self.current
+            .func
+            .chunk
+            .push(code.into(), self.lexer.current_line());
     }
 
     /// Returns an index of the pushed constant.
     fn push_constant(&mut self, val: Value) -> u8 {
-        self.func.chunk.push_constant(val)
+        self.current.func.chunk.push_constant(val)
     }
 
     fn emit_constant(&mut self, val: Value) {
-        let idx = self.func.chunk.push_constant(val);
+        let idx = self.current.func.chunk.push_constant(val);
         self.emit(OpCode::Constant);
         self.emit(idx);
     }
@@ -573,27 +537,28 @@ impl<'src> Compiler<'src> {
                     if !terminated {
                         todo!("Handle unterminated string");
                     }
-                    self.emit_constant(Value::Obj(Obj::String(s.to_owned())));
+                    let obj_id = self.heap.allocate(Obj::String(s.to_owned()));
+                    self.emit_constant(Value::Obj(obj_id));
                 }
             },
             TokenKind::Ident => {
                 // Check whether we are in global or local scope.
-                if self.scope_depth == 0 {
+                if self.current.scope_depth == 0 {
                     match self.lexer.peek().kind {
                         TokenKind::Eq => {
                             self.lexer.advance(); // Consume `=`
                             self.emit_expr(0)?;
                             self.emit(OpCode::SetGlobal);
                             // PERF: wastes space if variable name already in the constant vec
-                            let idx = self
-                                .push_constant(Value::Obj(Obj::String(token.lexeme.to_owned())));
+                            let obj_id = self.heap.allocate(Obj::String(token.lexeme.to_owned()));
+                            let idx = self.push_constant(Value::Obj(obj_id));
                             self.emit(idx);
                         }
                         _ => {
                             self.emit(OpCode::GetGlobal);
                             // PERF: wastes space if variable name already in the constant vec
-                            let idx = self
-                                .push_constant(Value::Obj(Obj::String(token.lexeme.to_owned())));
+                            let obj_id = self.heap.allocate(Obj::String(token.lexeme.to_owned()));
+                            let idx = self.push_constant(Value::Obj(obj_id));
                             self.emit(idx);
                         }
                     }
@@ -604,17 +569,19 @@ impl<'src> Compiler<'src> {
                             self.lexer.advance(); // consume `=`
                             self.emit_expr(0)?;
                             // Determine whether it's a local, closure upvalue or global asignment
-                            if self.in_var_decl || self.resolve_local(token.lexeme).is_some() {
+                            if self.current.in_var_decl
+                                || self.resolve_local(token.lexeme).is_some()
+                            {
                                 self.set_local(token.lexeme)?;
-                            } else if let Some(upv) = self.resolve_upvalue(token.lexeme) {
+                            } else if let Some(upv) = self.resolve_upvalue(token.lexeme, 0) {
                                 self.emit(OpCode::SetUpvalue);
                                 self.emit(upv);
                             } else {
                                 self.emit(OpCode::SetGlobal);
                                 // PERF: wastes space if variable name already in the constant vec
-                                let global_idx = self.push_constant(Value::Obj(Obj::String(
-                                    token.lexeme.to_owned(),
-                                )));
+                                let obj_id =
+                                    self.heap.allocate(Obj::String(token.lexeme.to_owned()));
+                                let global_idx = self.push_constant(Value::Obj(obj_id));
                                 self.emit(global_idx);
                             }
                         }
@@ -623,15 +590,15 @@ impl<'src> Compiler<'src> {
                             if let Some(local_idx) = self.resolve_local(token.lexeme) {
                                 self.emit(OpCode::GetLocal);
                                 self.emit(local_idx);
-                            } else if let Some(upv) = self.resolve_upvalue(token.lexeme) {
+                            } else if let Some(upv) = self.resolve_upvalue(token.lexeme, 0) {
                                 self.emit(OpCode::GetUpvalue);
                                 self.emit(upv);
                             } else {
                                 self.emit(OpCode::GetGlobal);
                                 // PERF: wastes space if variable name already in the constant vec
-                                let global_idx = self.push_constant(Value::Obj(Obj::String(
-                                    token.lexeme.to_owned(),
-                                )));
+                                let obj_id =
+                                    self.heap.allocate(Obj::String(token.lexeme.to_owned()));
+                                let global_idx = self.push_constant(Value::Obj(obj_id));
                                 self.emit(global_idx);
                             }
                         }
@@ -893,13 +860,17 @@ impl<'src> Compiler<'src> {
     }
 
     fn begin_scope(&mut self) {
-        self.scope_depth += 1;
+        self.current.scope_depth += 1;
     }
 
     fn end_scope(&mut self) {
-        self.scope_depth -= 1;
+        self.current.scope_depth -= 1;
 
-        while let Some(local) = self.locals.pop_if(|v| v.depth > self.scope_depth) {
+        while let Some(local) = self
+            .current
+            .locals
+            .pop_if(|v| v.depth > self.current.scope_depth)
+        {
             if local.captured {
                 self.emit(OpCode::CloseUpvalue)
             } else {
@@ -909,29 +880,33 @@ impl<'src> Compiler<'src> {
     }
 
     fn set_local(&mut self, name: &'src str) -> Result<(), CompileError> {
-        if self.in_var_decl || self.in_func_decl {
-            if self.locals.len() >= 256 {
+        if self.current.in_var_decl || self.current.in_func_decl {
+            if self.current.locals.len() >= 256 {
                 return Err(self.new_compile_error(CompileErrorKind::TooManyLocals));
             }
             if self
+                .current
                 .locals
                 .iter()
                 // Go backward and check all locals for up to scope of the potential local as all locals
                 // in the vec are in order.
                 .rev()
-                .take_while(|v| v.depth >= self.scope_depth)
-                .any(|local| local.name == name && local.depth == self.scope_depth)
+                .take_while(|v| v.depth >= self.current.scope_depth)
+                .any(|local| local.name == name && local.depth == self.current.scope_depth)
             {
                 return Err(self.new_compile_error(CompileErrorKind::LocalRedeclarationsNotAllowed));
             }
 
-            self.locals.push(Local::new(name, self.scope_depth));
+            self.current
+                .locals
+                .push(Local::new(name, self.current.scope_depth));
             self.emit(OpCode::SetLocal);
-            self.emit((self.locals.len() - 1) as u8);
+            self.emit((self.current.locals.len() - 1) as u8);
 
             Ok(())
         } else {
             if let Some((idx, _local)) = self
+                .current
                 .locals
                 .iter()
                 // Go backward and check all locals for up to scope of the potential local as all locals
@@ -956,37 +931,45 @@ impl<'src> Compiler<'src> {
         // self.locals always have depth > 0, so we will not hit global scope, and we
         // must follow all the way up the possible scope when resolving a local, so it
         // should be correct to just go in reverse.
-        self.locals.iter().enumerate().rev().find_map(|(i, local)| {
-            if local.name == name {
-                Some(i as u8)
-            } else {
-                None
-            }
-        })
+        self.current
+            .locals
+            .iter()
+            .enumerate()
+            .rev()
+            .find_map(|(i, local)| {
+                if local.name == name {
+                    Some(i as u8)
+                } else {
+                    None
+                }
+            })
     }
 
     // Returns an upvalue index.
-    fn resolve_upvalue(&mut self, name: &str) -> Option<u8> {
-        if let Some(enclosing) = self.enclosing {
-            unsafe {
-                let v = (*enclosing)
-                    .locals
-                    .iter()
-                    .enumerate()
-                    .rev()
-                    .find_map(|(i, local)| {
-                        if local.name == name {
-                            Some(i as u8)
-                        } else {
-                            None
-                        }
-                    });
-                if let Some(local) = v {
-                    (&mut (*enclosing).locals)[local as usize].captured = true;
-                    return self.add_upvalue(local, true);
-                } else if let Some(v) = (*enclosing).resolve_upvalue(name) {
-                    return self.add_upvalue(v, false);
-                }
+    fn resolve_upvalue(&mut self, name: &str, lvl: usize) -> Option<u8> {
+        let idx = self.enclosing.len() - 1 - lvl;
+        if let Some(enclosing) = self.enclosing.get_mut(idx)
+            // TODO: I believe it's required here, but did not think it through for 100%. Let's
+            // leave it here for the moment.
+            && !matches!(enclosing.func_type, FuncType::Script)
+        {
+            let v = enclosing
+                .locals
+                .iter()
+                .enumerate()
+                .rev()
+                .find_map(|(i, local)| {
+                    if local.name == name {
+                        Some(i as u8)
+                    } else {
+                        None
+                    }
+                });
+            if let Some(local) = v {
+                enclosing.locals[local as usize].capture();
+                return self.add_upvalue(local, true);
+            } else if let Some(v) = self.resolve_upvalue(name, lvl + 1) {
+                return self.add_upvalue(v, false);
             }
         }
 
@@ -994,13 +977,13 @@ impl<'src> Compiler<'src> {
     }
 
     fn add_upvalue(&mut self, upvalue: u8, is_local: bool) -> Option<u8> {
-        if self.upvalues.len() >= u8::MAX as usize {
+        if self.current.upvalues.len() >= u8::MAX as usize {
             self.error(self.new_compile_error(CompileErrorKind::TooManyUpvalues));
             return None;
         }
 
         // Reuse already captured upvalues.
-        if let Some(idx) = self.upvalues.iter().find_map(|v| {
+        if let Some(idx) = self.current.upvalues.iter().find_map(|v| {
             if v.is_local && v.idx == upvalue {
                 Some(v.idx)
             } else {
@@ -1010,12 +993,12 @@ impl<'src> Compiler<'src> {
             return Some(idx);
         }
 
-        self.upvalues.push(Upvalue {
+        self.current.upvalues.push(Upvalue {
             is_local,
             idx: upvalue,
         });
 
-        Some(self.upvalues.len() as u8 - 1)
+        Some(self.current.upvalues.len() as u8 - 1)
     }
 
     pub fn expr_bp(&mut self, min_bp: u8) -> Result<Expr<'src>, CompileError> {
@@ -1024,7 +1007,7 @@ impl<'src> Compiler<'src> {
             if let Ok(atom) = Atom::try_from(&token) {
                 Expr::Atom(atom)
             } else if matches!(token.kind, TokenKind::Keyword(Keyword::This)) {
-                if self.in_class.in_scope() {
+                if self.current.in_class.in_scope() {
                     Expr::Atom(Atom::Ident {
                         name: "this",
                         // loc: Loc {
@@ -1038,7 +1021,7 @@ impl<'src> Compiler<'src> {
                     todo!()
                 }
             } else if matches!(token.kind, TokenKind::Keyword(Keyword::Super)) {
-                match self.in_class {
+                match self.current.in_class {
                     CurrentClass::Subclass(_) => {
                         match self.lexer.peek().kind {
                             TokenKind::Dot => Expr::Atom(Atom::Ident {
@@ -1222,34 +1205,113 @@ impl<'src> Compiler<'src> {
     //     Ok(statements)
     // }
 
-    fn parse_function(&mut self) -> Result<(&'src str, Vec<Upvalue>, Function), CompileError> {
-        let ident = self
-            .expect_token(TokenKind::Ident, "Expect identifier.")?
-            .lexeme;
-        let (upvalues, func) = match compile_func_with_lexer(
-            // Give the lexer so that the the compiler of the nested function can continue from the
-            // current position and give back the updated one after it finishes.
-            mem::replace(&mut self.lexer, Lexer::new("")),
-            ident,
-            self as *mut Compiler<'src>,
-        ) {
-            Ok((lexer, upvalues, func)) => {
-                self.lexer = lexer;
-                (upvalues, func)
-            }
-            Err((lexer, mut errs)) => {
-                // Take back the lexer
-                self.lexer = lexer;
-                let last = errs
-                    .pop()
-                    .expect("At least 1 error is guaranteed at this point.");
-                // Emit the rest of the errors.
-                for err in errs {
-                    self.error(err);
+    fn parse_function(&mut self, ident: &'src str) -> Result<Function, CompileError> {
+        // let (upvalues, func) = match compile_func_with_lexer(
+        //     // Give the lexer so that the the compiler of the nested function can continue from the
+        //     // current position and give back the updated one after it finishes.
+        //     mem::replace(&mut self.lexer, Lexer::new("")),
+        //     ident,
+        //     self as *mut Compiler<'src>,
+        // ) {
+        //     Ok((lexer, upvalues, func)) => {
+        //         self.lexer = lexer;
+        //         (upvalues, func)
+        //     }
+        //     Err((lexer, mut errs)) => {
+        //         // Take back the lexer
+        //         self.lexer = lexer;
+        //         let last = errs
+        //             .pop()
+        //             .expect("At least 1 error is guaranteed at this point.");
+        //         // Emit the rest of the errors.
+        //         for err in errs {
+        //             self.error(err);
+        //         }
+        //         return Err(last);
+        //     }
+        // };
+        // Init self.current with an empty FuncState and push the old current onto the enclosing stack.
+        self.enclosing.push(mem::replace(
+            &mut self.current,
+            FuncState::new(ident, 0, FuncType::Function),
+        ));
+
+        self.begin_scope();
+        if let Err(e) =
+            self.expect_token(TokenKind::LeftParen, "Expect a '(' after a function name.")
+        {
+            self.error(e);
+        }
+        while !matches!(self.lexer.peek().kind, TokenKind::RightParen) {
+            let t = self.lexer.next_token();
+            match t.kind {
+                TokenKind::Ident => {
+                    self.current
+                        .locals
+                        .push(Local::new(t.lexeme, self.current.scope_depth));
+                    self.current.func.arity += 1;
+                    if matches!(self.lexer.peek().kind, TokenKind::Ident) {
+                        self.error(
+                            self.new_compile_error(CompileErrorKind::MissingCommaBetweenParameters),
+                        );
+                    }
                 }
-                return Err(last);
+                TokenKind::Comma => continue,
+                _ => panic!("Unexpected token"),
             }
-        };
+        }
+        if let Err(e) = self.expect_token(
+            TokenKind::RightParen,
+            "Expect a closing ')' after function parameters list.",
+        ) {
+            self.error(e);
+        }
+        if let Err(e) = self.expect_token(
+            TokenKind::LeftBrace,
+            "Expect a '{' to indicate function block start.",
+        ) {
+            self.error(e);
+        }
+        self.block();
+        // Implicit return from a function.
+        if !self.current.func.chunk.at_return() {
+            self.emit(OpCode::Nil);
+            self.emit(OpCode::Return);
+        }
+        self.end_scope();
+
+        // TODO: do I need to return a resulting func? I do not do anything with it at the moment as
+        // it turns out after refactoring.
+        //
+        // Take the resulting function from the current so we can return it, and place an enclosing
+        // function back from the stack.
+        let result_func = mem::replace(
+            &mut self.current,
+            self.enclosing
+                .pop()
+                .expect("Expect to have at least one enclosing function at that point"),
+        );
+
+        // Emit for VM to capture a resulting function as closure
+        let idx = self.push_constant(Value::Function(result_func.func.clone()));
+        self.emit(OpCode::Closure);
+        self.emit(idx);
+
+        // Emit upvalues len and each upvalue
+        self.emit(result_func.upvalues.len() as u8);
+        if !result_func.upvalues.is_empty() {
+            #[allow(clippy::needless_range_loop)]
+            for i in 0..result_func.upvalues.len() {
+                self.emit(if result_func.upvalues[i].is_local {
+                    1
+                } else {
+                    0
+                });
+                self.emit(result_func.upvalues[i].idx);
+            }
+        }
+
+        // Ok(mem::take(&mut self.current.func))
         // if self.in_class.in_scope()
         //     && self.cur_func.is_some_and(|f| f == "init")
         //     && body.iter().any(|stmt| match stmt {
@@ -1264,7 +1326,9 @@ impl<'src> Compiler<'src> {
         //         lexeme: self.prev_lexeme().unwrap_or("<unknown>").to_owned(),
         //     });
         // }
-        Ok((ident, upvalues, func))
+        // Ok((ident, upvalues, func))
+
+        Ok(result_func.func)
     }
 
     pub fn current_line(&self) -> usize {
@@ -1281,7 +1345,7 @@ impl<'src> Compiler<'src> {
     // error in the statement.
     fn sync_after_error(&mut self) {
         // Cleanup
-        self.in_var_decl = false;
+        self.current.in_var_decl = false;
         self.panic_mode = false;
 
         if self.prev_lexeme() == Some(";") {
@@ -1328,29 +1392,29 @@ impl<'src> Compiler<'src> {
         self.emit(0);
         self.emit(initial);
 
-        self.func.chunk.code.len() - 2
+        self.current.func.chunk.code.len() - 2
     }
 
     /// `start` - start of the short (2-byte) value that represents a jump value that will be
     /// modified.
     fn patch_jump(&mut self, start: usize) {
-        let len = self.func.chunk.code.len() - start - 2;
+        let len = self.current.func.chunk.code.len() - start - 2;
         if len > u16::MAX as usize {
             panic!("Can't jump that long.")
         }
         let [b1, b2] = (len as u16).to_be_bytes();
-        self.func.chunk.code[start] = b1;
-        self.func.chunk.code[start + 1] = b2;
+        self.current.func.chunk.code[start] = b1;
+        self.current.func.chunk.code[start + 1] = b2;
     }
 
     fn init_loop(&mut self) -> usize {
-        self.func.chunk.code.len()
+        self.current.func.chunk.code.len()
     }
 
     /// `start` - start of the short (2-byte) value that represents a jump value that will be
     /// modified.
     fn emit_loop(&mut self, start: usize) {
-        let len = self.func.chunk.code.len() - start;
+        let len = self.current.func.chunk.code.len() - start;
         if len > u16::MAX as usize {
             panic!("Can't jump that long.")
         }
@@ -1359,6 +1423,33 @@ impl<'src> Compiler<'src> {
         self.emit(b1);
         self.emit(b2);
     }
+}
+
+pub(crate) struct Local<'src> {
+    name: &'src str,
+    depth: usize,
+    captured: bool,
+}
+
+impl<'src> Local<'src> {
+    fn new(name: &'src str, depth: usize) -> Self {
+        Self {
+            name,
+            depth,
+            captured: false,
+        }
+    }
+
+    fn capture(&mut self) {
+        self.captured = true;
+    }
+}
+
+enum FuncType {
+    /// Represents an implicit "main" function the global scope is wrapped in.
+    Script,
+    /// Any explicit function in the code.
+    Function,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1675,7 +1766,7 @@ mod tests {
     #[test]
     fn compiles_simple_expression() {
         let src = "1 + 2;";
-        let func = compile(src).unwrap();
+        let func = compile(src, &mut Heap::new(10)).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1695,7 +1786,7 @@ mod tests {
 1 + 2;
 3 - 4;
         "#;
-        let func = compile(src).unwrap();
+        let func = compile(src, &mut Heap::new(10)).unwrap();
         // TODO: this bytecode needs to split statements
         let expected = r#"
 0000 2 OP_CONSTANT [0] 1.0
@@ -1719,7 +1810,7 @@ mod tests {
         let src = r#"-1;
 10 - 5;
         "#;
-        let func = compile(src).unwrap();
+        let func = compile(src, &mut Heap::new(10)).unwrap();
         // TODO: this bytecode needs to split statements
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
@@ -1740,7 +1831,7 @@ mod tests {
     #[test]
     fn multiple_operations_in_expression() {
         let src = r#"1 + 2 + 3 - 4;"#;
-        let func = compile(src).unwrap();
+        let func = compile(src, &mut Heap::new(10)).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1761,7 +1852,7 @@ mod tests {
     #[test]
     fn lower_precedence_op_before_higher_precedence() {
         let src = r#"1 + 2 * 3;"#;
-        let func = compile(src).unwrap();
+        let func = compile(src, &mut Heap::new(10)).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1780,7 +1871,7 @@ mod tests {
     #[test]
     fn grouping_takes_precedence() {
         let src = r#"(1 + 2) * 3;"#;
-        let func = compile(src).unwrap();
+        let func = compile(src, &mut Heap::new(10)).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1799,7 +1890,7 @@ mod tests {
     #[test]
     fn division() {
         let src = r#"4 / 2;"#;
-        let func = compile(src).unwrap();
+        let func = compile(src, &mut Heap::new(10)).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 4.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1816,7 +1907,7 @@ mod tests {
     #[test]
     fn return_statement() {
         let src = r#"1 + 2;"#;
-        let func = compile(src).unwrap();
+        let func = compile(src, &mut Heap::new(10)).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1833,7 +1924,7 @@ mod tests {
     #[test]
     fn return_bool() {
         let src = r#"false;"#;
-        let func = compile(src).unwrap();
+        let func = compile(src, &mut Heap::new(10)).unwrap();
         let expected = r#"
 0000 1 OP_FALSE
 0001 | OP_POP
@@ -1845,7 +1936,7 @@ mod tests {
         assert_eq!(format!("{}", func.chunk), expected);
 
         let src = r#"true;"#;
-        let func = compile(src).unwrap();
+        let func = compile(src, &mut Heap::new(10)).unwrap();
         let expected = r#"
 0000 1 OP_TRUE
 0001 | OP_POP
@@ -1860,7 +1951,7 @@ mod tests {
     #[test]
     fn return_nil() {
         let src = r#"nil;"#;
-        let func = compile(src).unwrap();
+        let func = compile(src, &mut Heap::new(10)).unwrap();
         let expected = r#"
 0000 1 OP_NIL
 0001 | OP_POP
@@ -1875,7 +1966,7 @@ mod tests {
     #[test]
     fn not() {
         let src = r#"!true;"#;
-        let func = compile(src).unwrap();
+        let func = compile(src, &mut Heap::new(10)).unwrap();
         let expected = r#"
 0000 1 OP_TRUE
 0001 | OP_NOT
@@ -1891,7 +1982,7 @@ mod tests {
     #[test]
     fn eq() {
         let src = r#"true == false;"#;
-        let func = compile(src).unwrap();
+        let func = compile(src, &mut Heap::new(10)).unwrap();
         let expected = r#"
 0000 1 OP_TRUE
 0001 | OP_FALSE
@@ -1908,7 +1999,7 @@ mod tests {
     #[test]
     fn not_eq() {
         let src = r#"true != false;"#;
-        let func = compile(src).unwrap();
+        let func = compile(src, &mut Heap::new(10)).unwrap();
         let expected = r#"
 0000 1 OP_TRUE
 0001 | OP_FALSE
@@ -1926,7 +2017,7 @@ mod tests {
     #[test]
     fn greater() {
         let src = r#"1 > 2;"#;
-        let func = compile(src).unwrap();
+        let func = compile(src, &mut Heap::new(10)).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1943,7 +2034,7 @@ mod tests {
     #[test]
     fn greater_eq() {
         let src = r#"1 >= 2;"#;
-        let func = compile(src).unwrap();
+        let func = compile(src, &mut Heap::new(10)).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1961,7 +2052,7 @@ mod tests {
     #[test]
     fn less() {
         let src = r#"1 < 2;"#;
-        let func = compile(src).unwrap();
+        let func = compile(src, &mut Heap::new(10)).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1978,7 +2069,7 @@ mod tests {
     #[test]
     fn less_eq() {
         let src = r#"1 <= 2;"#;
-        let func = compile(src).unwrap();
+        let func = compile(src, &mut Heap::new(10)).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1996,7 +2087,7 @@ mod tests {
     #[test]
     fn combo_of_arithmetic_and_comparison_operators() {
         let src = r#"!(5 - 4 > 3 * 2 == !nil);"#;
-        let func = compile(src).unwrap();
+        let func = compile(src, &mut Heap::new(10)).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 5.0
 0002 | OP_CONSTANT [1] 4.0
@@ -2021,7 +2112,8 @@ mod tests {
     #[test]
     fn string() {
         let src = r#""string";"#;
-        let func = compile(src).unwrap();
+        let mut heap = Heap::new(10);
+        let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] "string"
 0002 | OP_POP
@@ -2030,13 +2122,14 @@ mod tests {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", func.chunk), expected);
+        assert_eq!(func.chunk.fmt_to_string(&mut heap).unwrap(), expected);
     }
 
     #[test]
     fn print_stmt() {
         let src = r#"print "my-string";"#;
-        let func = compile(src).unwrap();
+        let mut heap = Heap::new(10);
+        let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] "my-string"
 0002 | OP_PRINT
@@ -2045,13 +2138,14 @@ mod tests {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", func.chunk), expected);
+        assert_eq!(func.chunk.fmt_to_string(&mut heap).unwrap(), expected);
     }
 
     #[test]
     fn global_var_declaration_with_init_value() {
         let src = r#"var x = 1.0;"#;
-        let func = compile(src).unwrap();
+        let mut heap = Heap::new(10);
+        let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_DEFINE_GLOBAL "x"
@@ -2060,13 +2154,14 @@ mod tests {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", func.chunk), expected);
+        assert_eq!(func.chunk.fmt_to_string(&mut heap).unwrap(), expected);
     }
 
     #[test]
     fn global_var_declaration_without_init_value() {
         let src = r#"var x;"#;
-        let func = compile(src).unwrap();
+        let mut heap = Heap::new(10);
+        let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 1 OP_NIL
 0001 | OP_DEFINE_GLOBAL "x"
@@ -2075,7 +2170,7 @@ mod tests {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", func.chunk), expected);
+        assert_eq!(func.chunk.fmt_to_string(&mut heap).unwrap(), expected);
     }
 
     #[test]
@@ -2084,7 +2179,8 @@ mod tests {
 var x;
 print x;
 "#;
-        let func = compile(src).unwrap();
+        let mut heap = Heap::new(10);
+        let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 2 OP_NIL
 0001 | OP_DEFINE_GLOBAL "x"
@@ -2095,7 +2191,7 @@ print x;
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", func.chunk), expected);
+        assert_eq!(func.chunk.fmt_to_string(&mut heap).unwrap(), expected);
     }
 
     #[test]
@@ -2104,7 +2200,8 @@ print x;
 var x;
 x = 1;
 "#;
-        let func = compile(src).unwrap();
+        let mut heap = Heap::new(10);
+        let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 2 OP_NIL
 0001 | OP_DEFINE_GLOBAL "x"
@@ -2116,7 +2213,7 @@ x = 1;
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", func.chunk), expected);
+        assert_eq!(func.chunk.fmt_to_string(&mut heap).unwrap(), expected);
     }
 
     #[test]
@@ -2128,7 +2225,8 @@ var a;
     var b;
 }
 "#;
-        let func = compile(src).unwrap();
+        let mut heap = Heap::new(10);
+        let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 2 OP_NIL
 0001 | OP_DEFINE_GLOBAL "a"
@@ -2140,7 +2238,7 @@ var a;
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", func.chunk), expected);
+        assert_eq!(func.chunk.fmt_to_string(&mut heap).unwrap(), expected);
     }
 
     #[test]
@@ -2152,7 +2250,8 @@ var a;
     var b = 1;
 }
 "#;
-        let func = compile(src).unwrap();
+        let mut heap = Heap::new(10);
+        let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 2 OP_NIL
 0001 | OP_DEFINE_GLOBAL "a"
@@ -2164,13 +2263,14 @@ var a;
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", func.chunk), expected);
+        assert_eq!(func.chunk.fmt_to_string(&mut heap).unwrap(), expected);
     }
 
     #[test]
     fn if_stmt() {
         let src = r#"if (true) print("condition was truthy");"#;
-        let func = compile(src).unwrap();
+        let mut heap = Heap::new(10);
+        let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 1 OP_TRUE
 0001 | OP_JUMP_IF_FALSE 7
@@ -2184,7 +2284,7 @@ var a;
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", func.chunk), expected);
+        assert_eq!(func.chunk.fmt_to_string(&mut heap).unwrap(), expected);
     }
 
     #[test]
@@ -2195,7 +2295,8 @@ if (true) {
     print "second print";
 }
 "#;
-        let func = compile(src).unwrap();
+        let mut heap = Heap::new(10);
+        let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 2 OP_TRUE
 0001 | OP_JUMP_IF_FALSE 10
@@ -2211,7 +2312,7 @@ if (true) {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", func.chunk), expected);
+        assert_eq!(func.chunk.fmt_to_string(&mut heap).unwrap(), expected);
     }
 
     // 0000 2 OP_TRUE
@@ -2241,7 +2342,8 @@ if (false) {
 }
 print "prints no matter what";
     "#;
-        let func = compile(src).unwrap();
+        let mut heap = Heap::new(10);
+        let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 2 OP_FALSE
 0001 | OP_JUMP_IF_FALSE 7
@@ -2259,13 +2361,14 @@ print "prints no matter what";
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", func.chunk), expected);
+        assert_eq!(func.chunk.fmt_to_string(&mut heap).unwrap(), expected);
     }
 
     #[test]
     fn and_operator() {
         let src = r#"false and true;"#;
-        let func = compile(src).unwrap();
+        let mut heap = Heap::new(10);
+        let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 1 OP_FALSE
 0001 | OP_JUMP_IF_FALSE 2
@@ -2283,7 +2386,8 @@ print "prints no matter what";
     #[test]
     fn or_operator() {
         let src = r#"false or true;"#;
-        let func = compile(src).unwrap();
+        let mut heap = Heap::new(10);
+        let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 1 OP_FALSE
 0001 | OP_JUMP_IF_FALSE 3
@@ -2296,7 +2400,7 @@ print "prints no matter what";
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", func.chunk), expected);
+        assert_eq!(func.chunk.fmt_to_string(&mut heap).unwrap(), expected);
     }
 
     #[test]
@@ -2306,7 +2410,8 @@ while (true) {
     print "infinite";
 }
         "#;
-        let func = compile(src).unwrap();
+        let mut heap = Heap::new(10);
+        let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 2 OP_TRUE
 0001 | OP_JUMP_IF_FALSE 7
@@ -2320,7 +2425,7 @@ while (true) {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", func.chunk), expected);
+        assert_eq!(func.chunk.fmt_to_string(&mut heap).unwrap(), expected);
     }
 
     #[test]
@@ -2330,7 +2435,8 @@ for (var i = 0; i < 10; i = i + 1) {
     print i;
 }
 "#;
-        let func = compile(src).unwrap();
+        let mut heap = Heap::new(10);
+        let func = compile(src, &mut heap).unwrap();
 
         // NOTE: Got confused for a second why two OP_POP required at the end of the expected
         // bytecode. First is expected to pop the condition from the stack, but the next one is
@@ -2360,7 +2466,7 @@ for (var i = 0; i < 10; i = i + 1) {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", func.chunk), expected);
+        assert_eq!(func.chunk.fmt_to_string(&mut heap).unwrap(), expected);
     }
 
     #[test]
@@ -2371,7 +2477,8 @@ fun foo() {
 }
 "#;
         // main chunk
-        let func = compile(src).unwrap();
+        let mut heap = Heap::new(10);
+        let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 4 OP_CLOSURE [0] <fun foo> 0
 0003 | OP_SET_GLOBAL "foo"
@@ -2380,7 +2487,7 @@ fun foo() {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", func.chunk), expected);
+        assert_eq!(func.chunk.fmt_to_string(&mut heap).unwrap(), expected);
 
         // foo() chunk
         let Value::Function(foo) = &func.chunk.constants[0] else {
@@ -2394,7 +2501,7 @@ fun foo() {
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", foo.chunk), expected_foo);
+        assert_eq!(foo.chunk.fmt_to_string(&mut heap).unwrap(), expected_foo);
     }
 
     #[test]
@@ -2406,7 +2513,8 @@ fun foo() {
 
 foo();
 "#;
-        let func = compile(src).unwrap();
+        let mut heap = Heap::new(10);
+        let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 4 OP_CLOSURE [0] <fun foo> 0
 0003 | OP_SET_GLOBAL "foo"
@@ -2418,7 +2526,7 @@ foo();
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", func.chunk), expected);
+        assert_eq!(func.chunk.fmt_to_string(&mut heap).unwrap(), expected);
     }
 
     #[test]
@@ -2430,7 +2538,8 @@ fun hello(msg) {
 
 hello("Artem");
 "#;
-        let func = compile(src).unwrap();
+        let mut heap = Heap::new(10);
+        let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 4 OP_CLOSURE [0] <fun hello> 0
 0003 | OP_SET_GLOBAL "hello"
@@ -2443,7 +2552,7 @@ hello("Artem");
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", func.chunk), expected);
+        assert_eq!(func.chunk.fmt_to_string(&mut heap).unwrap(), expected);
     }
 
     #[test]
@@ -2451,7 +2560,8 @@ hello("Artem");
         let src = r#"
 print "Hello World";
 "#;
-        let func = compile(src).unwrap();
+        let mut heap = Heap::new(10);
+        let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 2 OP_CONSTANT [0] "Hello World"
 0002 | OP_PRINT
@@ -2460,7 +2570,7 @@ print "Hello World";
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", func.chunk), expected);
+        assert_eq!(func.chunk.fmt_to_string(&mut heap).unwrap(), expected);
     }
 
     #[test]
@@ -2471,7 +2581,8 @@ fun foo() {
     return false;
 }
 "#;
-        let func = compile(src).unwrap();
+        let mut heap = Heap::new(10);
+        let func = compile(src, &mut heap).unwrap();
         let expected_foo = r#"
 0000 3 OP_CONSTANT [0] "in foo"
 0002 | OP_PRINT
@@ -2483,7 +2594,7 @@ fun foo() {
         let Value::Function(foo) = &func.chunk.constants[0] else {
             panic!("Unexpected foo type");
         };
-        assert_eq!(format!("{}", foo.chunk), expected_foo);
+        assert_eq!(foo.chunk.fmt_to_string(&mut heap).unwrap(), expected_foo);
     }
 
     #[test]
@@ -2497,7 +2608,8 @@ fun foo() {
 }
 "#;
         // main chunk
-        let func = compile(src).unwrap();
+        let mut heap = Heap::new(10);
+        let func = compile(src, &mut heap).unwrap();
         let expected_foo = r#"
 0000 3 OP_CONSTANT [0] "in foo"
 0002 | OP_PRINT
@@ -2516,7 +2628,10 @@ fun foo() {
         let Value::Function(closure) = &func.chunk.constants[0] else {
             panic!("Unexpected foo type");
         };
-        assert_eq!(format!("{}", closure.chunk), expected_foo);
+        assert_eq!(
+            closure.chunk.fmt_to_string(&mut heap).unwrap(),
+            expected_foo
+        );
     }
 
     #[test]
@@ -2526,7 +2641,8 @@ var x = 0;
 return x;
 "#;
 
-        let Err(errs) = compile(src) else {
+        let mut heap = Heap::new(10);
+        let Err(errs) = compile(src, &mut heap) else {
             panic!("Expected compile error.")
         };
         assert!(matches!(
@@ -2552,7 +2668,8 @@ fun outer() {
 outer();
 "#;
         // main chunk
-        let func = compile(src).unwrap();
+        let mut heap = Heap::new(10);
+        let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 2 OP_CONSTANT [0] "global"
 0002 | OP_DEFINE_GLOBAL "x"
@@ -2566,7 +2683,7 @@ outer();
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", func.chunk), expected);
+        assert_eq!(func.chunk.fmt_to_string(&mut heap).unwrap(), expected);
 
         // makeClosure
         let Value::Function(outer) = &func.chunk.constants[2] else {
@@ -2588,7 +2705,10 @@ outer();
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", outer.chunk), expected_outer);
+        assert_eq!(
+            outer.chunk.fmt_to_string(&mut heap).unwrap(),
+            expected_outer
+        );
 
         // closure
         let Value::Function(inner) = &outer.chunk.constants[1] else {
@@ -2602,6 +2722,9 @@ outer();
 "#
         .strip_prefix("\n")
         .unwrap();
-        assert_eq!(format!("{}", inner.chunk), expected_inner);
+        assert_eq!(
+            inner.chunk.fmt_to_string(&mut heap).unwrap(),
+            expected_inner
+        );
     }
 }

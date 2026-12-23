@@ -23,25 +23,25 @@ pub enum Value {
 }
 
 impl Value {
-    pub(crate) fn display(&self, f: &mut std::fmt::Formatter<'_>, heap: &Heap) -> std::fmt::Result {
+    pub(crate) fn display(&self, heap: &Heap) -> String {
         match self {
             Self::Number(n) => {
                 if n.trunc() != *n {
-                    write!(f, "{n}")
+                    format!("{n}")
                 } else {
-                    write!(f, "{n}.0")
+                    format!("{n}.0")
                 }
             }
-            Self::Bool(b) => write!(f, "{b}"),
-            Self::Nil => write!(f, "nil"),
-            Self::Function(fun) => write!(f, "{}", fun),
-            Self::NativeFunction(nfun) => write!(f, "{}", nfun),
-            Self::Closure(closure) => write!(f, "{}", closure.func),
+            Self::Bool(b) => format!("{b}"),
+            Self::Nil => "nil".to_owned(),
+            Self::Function(fun) => format!("{}", fun),
+            Self::NativeFunction(nfun) => format!("{}", nfun),
+            Self::Closure(closure) => format!("{}", closure.func),
             // Self::Obj(id) => write!(f, "<obj {}>", id),
             Self::Obj(obj_id) => {
                 let obj = heap.get(obj_id).expect("Should be a value.");
                 match obj {
-                    Obj::String(s) => write!(f, "\"{s}\""),
+                    Obj::String(s) => format!("\"{s}\""),
                     Obj::Upvalue(_) => unreachable!("Not expected to be displayed."),
                 }
             }

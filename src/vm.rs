@@ -9,6 +9,7 @@ use std::{
 use crate::{
     Chunk, OpCode,
     compiler::{CompileError, compile},
+    memory::Heap,
     value::{Closure, NativeFunction, Obj, ObjUpvalue, UpvalueLoc, Value},
 };
 
@@ -23,6 +24,7 @@ pub struct Vm<W: Write = io::Stdout, E: Write = io::Stderr> {
     // waste some memory because it probably allocates a bit more than specified. So it's more of a
     // memory optimization problem than something that will break runtime.
     stack: Vec<Value>,
+    heap: Heap,
     // TODO: limit max frames
     frames: Vec<CallFrame>,
     writer: W,
@@ -55,6 +57,7 @@ impl<W: Write, E: Write> Vm<W, E> {
             // cursor: std::ptr::null(),
             tracing: false,
             stack: Vec::with_capacity(Self::STACK_MAX),
+            heap: Heap::new(100),
             frames: Vec::new(),
             writer,
             error_writer,
@@ -68,7 +71,7 @@ impl<W: Write, E: Write> Vm<W, E> {
     }
 
     pub fn interpret(&mut self, src: &str) -> Result<(), VmError> {
-        let func = match compile(src) {
+        let func = match compile(src, &mut self.heap) {
             Ok(v) => v,
             Err(errors) => {
                 for error in &errors {
@@ -77,7 +80,7 @@ impl<W: Write, E: Write> Vm<W, E> {
                 return Err(VmError::CompileErrors(errors));
             }
         };
-        func.chunk.disassemble("chunk");
+        func.chunk.disassemble("chunk", &mut self.heap);
         self.stack.push(Value::Nil);
         self.frames.push(CallFrame::new(
             Closure {
@@ -137,12 +140,17 @@ impl<W: Write, E: Write> Vm<W, E> {
                     print!(" {} ", val);
                 }
                 println!("]"); // let start = self.chunk().code.as_ptr();
-                self.chunk().disassemble_instruction(
-                    // Pointer math to calculate offset from the start of the vec to cursor to reuse
-                    // existing `Chunk::disassemble_instruction()` method.
-                    // &mut (dbg!(self.frame().ip.offset_from(start)) as usize),
-                    &mut self.frame().ip.clone(),
-                );
+                self.frames[self.frames.len() - 1]
+                    .closure
+                    .func
+                    .chunk
+                    .disassemble_instruction(
+                        // Pointer math to calculate offset from the start of the vec to cursor to reuse
+                        // existing `Chunk::disassemble_instruction()` method.
+                        // &mut (dbg!(self.frame().ip.offset_from(start)) as usize),
+                        &mut self.frame().ip.clone(),
+                        &mut self.heap,
+                    );
             }
             match OpCode::try_from(self.frame_mut().instr())
                 .map_err(|_| RuntimeError::Other("Unknown OpCode.".to_owned()))?
@@ -190,7 +198,7 @@ impl<W: Write, E: Write> Vm<W, E> {
                             "No value on the stack".to_owned(),
                         )));
                     };
-                    self.stack.push((v1 + v2)?);
+                    self.stack.push(v1.add(v2, &mut self.heap)?);
                     self.move_cursor();
                 }
                 OpCode::Sub => {
@@ -288,7 +296,7 @@ impl<W: Write, E: Write> Vm<W, E> {
                 }
                 OpCode::Print => {
                     match self.stack.pop() {
-                        Some(v) => writeln!(self.writer, "{}", v)?,
+                        Some(v) => writeln!(self.writer, "{}", v.display(&self.heap))?,
                         None => writeln!(self.error_writer, "Nothing on the stack.")?,
                     }
                     self.move_cursor();
@@ -303,25 +311,35 @@ impl<W: Write, E: Write> Vm<W, E> {
                             "No value on the stack".to_owned(),
                         )));
                     };
-                    let Value::Obj(Obj::String(ident)) =
-                        self.chunk().constants[self.frame().instr_offset(1) as usize].clone()
+                    let Value::Obj(obj_id) =
+                        &self.chunk().constants[self.frame().instr_offset(1) as usize].clone()
                     else {
                         return Err(VmError::RuntimeError(RuntimeError::Other(
                             "Unexpected identifier type".to_owned(),
                         )));
                     };
-                    self.globals.insert(ident, value);
+                    let Some(Obj::String(ident)) = self.heap.get(obj_id) else {
+                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                            "Unexpected identifier type".to_owned(),
+                        )));
+                    };
+                    self.globals.insert(ident.clone(), value);
                     self.move_cursor_n(2);
                 }
                 OpCode::GetGlobal => {
-                    let Value::Obj(Obj::String(ident)) =
-                        self.chunk().constants[self.frame().instr_offset(1) as usize].clone()
+                    let Value::Obj(obj_id) =
+                        &self.chunk().constants[self.frame().instr_offset(1) as usize].clone()
                     else {
                         return Err(VmError::RuntimeError(RuntimeError::Other(
                             "Unexpected identifier type".to_owned(),
                         )));
                     };
-                    let Some(value) = self.globals.get(&ident) else {
+                    let Some(Obj::String(ident)) = self.heap.get(obj_id) else {
+                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                            "Unexpected identifier type".to_owned(),
+                        )));
+                    };
+                    let Some(value) = self.globals.get(ident) else {
                         return Err(VmError::RuntimeError(RuntimeError::Other(
                             "No global variable with this identifier.".to_owned(),
                         )));
@@ -330,9 +348,14 @@ impl<W: Write, E: Write> Vm<W, E> {
                     self.move_cursor_n(2)
                 }
                 OpCode::SetGlobal => {
-                    let Value::Obj(Obj::String(ident)) =
+                    let Value::Obj(obj_id) =
                         &self.chunk().constants[self.frame().instr_offset(1) as usize]
                     else {
+                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                            "Unexpected identifier type".to_owned(),
+                        )));
+                    };
+                    let Some(Obj::String(ident)) = self.heap.get(obj_id) else {
                         return Err(VmError::RuntimeError(RuntimeError::Other(
                             "Unexpected identifier type".to_owned(),
                         )));

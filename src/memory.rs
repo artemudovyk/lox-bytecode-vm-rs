@@ -1,6 +1,6 @@
 use crate::value::Obj;
 
-pub(crate) struct Heap {
+pub struct Heap {
     objs: Vec<Option<Obj>>,
     /// Stores IDs of cleared objects in self.objs. If empty, then new object will be simply pushed
     /// at the end of self.ojbs.
@@ -36,7 +36,7 @@ impl Heap {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct ObjId(usize);
+pub struct ObjId(usize);
 
 impl std::fmt::Display for ObjId {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

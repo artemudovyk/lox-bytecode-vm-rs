@@ -1,5 +1,8 @@
-use crate::value::Value;
-use std::fmt::Display;
+use crate::{memory::Heap, value::Value};
+use std::{
+    fmt::Display,
+    io::{Write as _, stdout},
+};
 
 pub mod compiler;
 pub mod lexer;
@@ -185,16 +188,16 @@ impl Chunk {
         panic!("Line calculation is invalid.")
     }
 
-    pub fn disassemble(&self, name: &str) {
+    pub fn disassemble(&self, name: &str, heap: &mut Heap) {
         println!("== {name} ==");
 
         let mut offset = 0;
         while offset < self.code.len() {
-            self.disassemble_instruction(&mut offset);
+            self.disassemble_instruction(&mut offset, heap);
         }
     }
 
-    fn disassemble_instruction(&self, offset: &mut usize) {
+    fn disassemble_instruction(&self, offset: &mut usize, heap: &mut Heap) {
         print!("{offset:04} ");
         let line = self.line_by_code_offset(*offset);
         let prev_line = if *offset == 0 {
@@ -213,13 +216,13 @@ impl Chunk {
                 OpCode::Constant => {
                     let idx = self.code[*offset + 1];
                     let val = &self.constants[idx as usize];
-                    println!("{op:<16} [{idx}] {val:>4}");
+                    println!("{:<16} [{}] {:>4}", op, idx, val.display(heap));
                     *offset += 2;
                 }
                 OpCode::DefineGlobal | OpCode::GetGlobal | OpCode::SetGlobal => {
                     let idx = self.code[*offset + 1];
                     let ident = &self.constants[idx as usize];
-                    println!("{op:<16} {ident:>4}");
+                    println!("{:<16} {:>4}", op, ident.display(heap));
                     *offset += 2;
                 }
                 OpCode::GetLocal | OpCode::SetLocal => {
@@ -278,6 +281,99 @@ impl Chunk {
 
     pub fn at_return(&self) -> bool {
         self.code.last().is_some_and(|c| *c == OpCode::Return as u8)
+    }
+
+    #[cfg(test)]
+    fn fmt_to_string(&self, heap: &mut Heap) -> std::io::Result<String> {
+        let mut buf = Vec::new();
+        // Simply to not create exclusive reference for each write!/writeln! call.
+        let b = &mut buf;
+        let mut offset = 0;
+        while offset < self.code.len() {
+            write!(b, "{offset:04} ")?;
+            let line = self.line_by_code_offset(offset);
+            let prev_line = if offset == 0 {
+                0
+            } else {
+                self.line_by_code_offset(offset - 1)
+            };
+            if line == prev_line {
+                write!(b, "| ")?;
+            } else {
+                write!(b, "{line} ")?;
+            }
+
+            match OpCode::try_from(self.code[offset]) {
+                Ok(op) => match &op {
+                    OpCode::Constant => {
+                        let idx = self.code[offset + 1];
+                        let val = &self.constants[idx as usize];
+                        writeln!(b, "{} [{}] {}", op, idx, val.display(heap))?;
+                        offset += 2;
+                    }
+                    OpCode::DefineGlobal | OpCode::GetGlobal | OpCode::SetGlobal => {
+                        let idx = self.code[offset + 1];
+                        let ident = &self.constants[idx as usize];
+                        dbg!(&ident);
+                        writeln!(b, "{} {}", op, ident.display(heap))?;
+                        offset += 2;
+                    }
+                    OpCode::GetLocal | OpCode::SetLocal => {
+                        let local_slot = self.code[offset + 1];
+                        writeln!(b, "{op} [{local_slot}]")?;
+                        offset += 2;
+                    }
+                    OpCode::GetUpvalue | OpCode::SetUpvalue => {
+                        let local_slot = self.code[offset + 1];
+                        writeln!(b, "{op} [{local_slot}]")?;
+                        offset += 2;
+                    }
+                    OpCode::JumpIfFalse | OpCode::Jump | OpCode::Loop => {
+                        let b1 = self.code[offset + 1];
+                        let b2 = self.code[offset + 2];
+                        let jump_count = u16::from_be_bytes([b1, b2]);
+                        writeln!(b, "{op} {jump_count}")?;
+                        offset += 3;
+                    }
+                    OpCode::Call => {
+                        let args_n = self.code[offset + 1];
+                        writeln!(b, "{op} {args_n}")?;
+                        offset += 2;
+                    }
+                    OpCode::Closure => {
+                        let idx = self.code[offset + 1];
+                        let upvalues_len = self.code[offset + 2] as usize;
+                        let func = &self.constants[idx as usize];
+                        writeln!(b, "{op} [{idx}] {func} {upvalues_len}")?;
+                        let mut i = 0;
+                        while i < upvalues_len * 2 {
+                            let upv_is_local = self.code[offset + 3 + i];
+                            let upv_idx = self.code[offset + 3 + i + 1];
+                            writeln!(
+                                b,
+                                "{:04} |                {} {}",
+                                offset + 3 + i,
+                                if upv_is_local == 1 {
+                                    "local"
+                                } else {
+                                    "upvalue"
+                                },
+                                upv_idx
+                            )?;
+                            i += 2;
+                        }
+                        offset += 3 + upvalues_len * 2;
+                    }
+                    _ => {
+                        writeln!(b, "{op}")?;
+                        offset += 1;
+                    }
+                },
+                Err(_) => panic!("Unknown opcode"),
+            }
+        }
+
+        Ok(String::from_utf8(buf).unwrap())
     }
 }
 
