@@ -16,9 +16,6 @@ pub enum Value {
     Number(f64),
     Bool(bool),
     Nil,
-    Function(Function),
-    NativeFunction(NativeFunction),
-    Closure(Closure),
     Obj(ObjId),
 }
 
@@ -34,14 +31,14 @@ impl Value {
             }
             Self::Bool(b) => format!("{b}"),
             Self::Nil => "nil".to_owned(),
-            Self::Function(fun) => format!("{}", fun),
-            Self::NativeFunction(nfun) => format!("{}", nfun),
-            Self::Closure(closure) => format!("{}", closure.func),
             // Self::Obj(id) => write!(f, "<obj {}>", id),
             Self::Obj(obj_id) => {
                 let obj = heap.get(obj_id).expect("Should be a value.");
                 match obj {
                     Obj::String(s) => format!("\"{s}\""),
+                    Obj::Function(fun) => format!("{}", fun),
+                    Obj::NativeFunction(nfun) => format!("{}", nfun),
+                    Obj::Closure(closure) => format!("{}", closure.func),
                     Obj::Upvalue(_) => unreachable!("Not expected to be displayed."),
                 }
             }
@@ -81,9 +78,6 @@ impl Display for Value {
             }
             Self::Bool(b) => write!(f, "{b}"),
             Self::Nil => write!(f, "nil"),
-            Self::Function(fun) => write!(f, "{}", fun),
-            Self::NativeFunction(nfun) => write!(f, "{}", nfun),
-            Self::Closure(closure) => write!(f, "{}", closure.func),
             Self::Obj(obj_id) => write!(f, "{}", obj_id),
         }
     }
@@ -167,6 +161,9 @@ impl Not for Value {
 pub enum Obj {
     String(String),
     Upvalue(ObjUpvalue),
+    Function(Function),
+    NativeFunction(NativeFunction),
+    Closure(Closure),
 }
 
 #[derive(Debug, Clone)]

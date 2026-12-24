@@ -1293,7 +1293,8 @@ impl<'src, 'heap> Compiler<'src, 'heap> {
         );
 
         // Emit for VM to capture a resulting function as closure
-        let idx = self.push_constant(Value::Function(result_func.func.clone()));
+        let obj_id = self.heap.allocate(Obj::Function(result_func.func.clone()));
+        let idx = self.push_constant(Value::Obj(obj_id));
         self.emit(OpCode::Closure);
         self.emit(idx);
 
@@ -2490,7 +2491,10 @@ fun foo() {
         assert_eq!(func.chunk.fmt_to_string(&mut heap).unwrap(), expected);
 
         // foo() chunk
-        let Value::Function(foo) = &func.chunk.constants[0] else {
+        let Value::Obj(obj_id) = &func.chunk.constants[0] else {
+            panic!("Unexpected foo type");
+        };
+        let Obj::Function(foo) = heap.get(obj_id).cloned().unwrap() else {
             panic!("Unexpected foo type");
         };
         let expected_foo = r#"
@@ -2591,9 +2595,10 @@ fun foo() {
 "#
         .strip_prefix("\n")
         .unwrap();
-        let Value::Function(foo) = &func.chunk.constants[0] else {
-            panic!("Unexpected foo type");
-        };
+        let foo = heap
+            .function_by_value(&func.chunk.constants[0])
+            .unwrap()
+            .clone();
         assert_eq!(foo.chunk.fmt_to_string(&mut heap).unwrap(), expected_foo);
     }
 
@@ -2625,9 +2630,10 @@ fun foo() {
 "#
         .strip_prefix("\n")
         .unwrap();
-        let Value::Function(closure) = &func.chunk.constants[0] else {
-            panic!("Unexpected foo type");
-        };
+        let closure = heap
+            .function_by_value(&func.chunk.constants[0])
+            .unwrap()
+            .clone();
         assert_eq!(
             closure.chunk.fmt_to_string(&mut heap).unwrap(),
             expected_foo
@@ -2686,9 +2692,10 @@ outer();
         assert_eq!(func.chunk.fmt_to_string(&mut heap).unwrap(), expected);
 
         // makeClosure
-        let Value::Function(outer) = &func.chunk.constants[2] else {
-            panic!("Unexpected outer func type");
-        };
+        let outer = heap
+            .function_by_value(&func.chunk.constants[2])
+            .unwrap()
+            .clone();
         let expected_outer = r#"
 0000 4 OP_CONSTANT [0] "outer"
 0002 | OP_SET_LOCAL [1]
@@ -2711,9 +2718,10 @@ outer();
         );
 
         // closure
-        let Value::Function(inner) = &outer.chunk.constants[1] else {
-            panic!("Unexpected inner func type");
-        };
+        let inner = heap
+            .function_by_value(&outer.chunk.constants[1])
+            .unwrap()
+            .clone();
         let expected_inner = r#"
 0000 6 OP_GET_UPVALUE [0]
 0002 | OP_PRINT

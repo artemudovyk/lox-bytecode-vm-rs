@@ -43,21 +43,20 @@ impl<W: Write, E: Write> Vm<W, E> {
     const STACK_MAX: usize = 256;
 
     pub fn with_writers(writer: W, error_writer: E) -> Self {
-        let globals = HashMap::from_iter([(
-            "clock".to_owned(),
-            Value::NativeFunction(NativeFunction {
+        let mut heap = Heap::new(100);
+        let globals = {
+            let clock_obj_id = heap.allocate(Obj::NativeFunction(NativeFunction {
                 name: "clock".to_owned(),
                 arity: 0,
                 function: clock,
-            }),
-        )]);
+            }));
+            HashMap::from_iter([("clock".to_owned(), Value::Obj(clock_obj_id))])
+        };
+
         Self {
-            // chunk: None,
-            // src: "",
-            // cursor: std::ptr::null(),
             tracing: false,
             stack: Vec::with_capacity(Self::STACK_MAX),
-            heap: Heap::new(100),
+            heap,
             frames: Vec::new(),
             writer,
             error_writer,
@@ -459,51 +458,69 @@ impl<W: Write, E: Write> Vm<W, E> {
                     // an exclusive reference to self to mutate it (e.g. pop from the stack).
                     let callee = self.stack.iter().nth_back(params_n).cloned();
                     match callee {
-                        Some(Value::Closure(closure)) => {
-                            if closure.func.arity != params_n {
-                                return Err(VmError::RuntimeError(RuntimeError::Other(format!(
-                                    "Incorrect number of function parameters. Expect {}, got {}",
-                                    closure.func.arity, params_n
-                                ))));
-                            }
-                            // TODO: cap a call frame vec size and return an error if the call is too deep.
-                            self.frames.push(CallFrame {
-                                closure,
-                                ip: 0,
-                                slot_offset: self.stack.len() - params_n - 1,
-                            })
-                        }
-                        Some(Value::NativeFunction(nfunc)) => {
-                            if nfunc.arity != params_n {
-                                return Err(VmError::RuntimeError(RuntimeError::Other(format!(
-                                    "Incorrect number of function parameters. Expect {}, got {}",
-                                    nfunc.arity, params_n
-                                ))));
-                            }
-                            let mut params = Vec::with_capacity(params_n);
-                            for _ in 0..params_n {
-                                let Some(v) = self.stack.pop() else {
+                        Some(Value::Obj(obj_id)) => {
+                            match self.heap.get(&obj_id) {
+                                Some(Obj::Closure(closure)) => {
+                                    if closure.func.arity != params_n {
+                                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                                            format!(
+                                                "Incorrect number of function parameters. Expect {}, got {}",
+                                                closure.func.arity, params_n
+                                            ),
+                                        )));
+                                    }
+                                    // TODO: cap a call frame vec size and return an error if the call is too deep.
+                                    self.frames.push(CallFrame {
+                                        closure: closure.clone(),
+                                        ip: 0,
+                                        slot_offset: self.stack.len() - params_n - 1,
+                                    })
+                                }
+                                Some(Obj::NativeFunction(nfunc)) => {
+                                    if nfunc.arity != params_n {
+                                        return Err(VmError::RuntimeError(RuntimeError::Other(
+                                            format!(
+                                                "Incorrect number of function parameters. Expect {}, got {}",
+                                                nfunc.arity, params_n
+                                            ),
+                                        )));
+                                    }
+                                    let mut params = Vec::with_capacity(params_n);
+                                    for _ in 0..params_n {
+                                        let Some(v) = self.stack.pop() else {
+                                            return Err(VmError::RuntimeError(
+                                                RuntimeError::StackEmpty,
+                                            ));
+                                        };
+                                        params.push(v);
+                                    }
+                                    let res = (nfunc.function)(params.as_slice()).unwrap();
+                                    self.stack.pop(); // pop the function name from the stack
+                                    self.stack.push(res); // put the final result on the stack
+                                }
+                                Some(v) => {
+                                    return Err(VmError::RuntimeError(
+                                        // TODO: change the passed string into this error
+                                        RuntimeError::UncallableType(format!("{:?}", v)),
+                                    ));
+                                }
+                                None => {
                                     return Err(VmError::RuntimeError(RuntimeError::StackEmpty));
-                                };
-                                params.push(v);
+                                }
                             }
-                            let res = (nfunc.function)(params.as_slice()).unwrap();
-                            self.stack.pop(); // pop the function name from the stack
-                            self.stack.push(res); // put the final result on the stack
                         }
-                        Some(v) => {
-                            return Err(VmError::RuntimeError(RuntimeError::UncallableType(
-                                v.to_string(),
-                            )));
+                        _ => {
+                            return Err(VmError::RuntimeError(RuntimeError::StackEmpty));
                         }
-                        None => return Err(VmError::RuntimeError(RuntimeError::StackEmpty)),
                     };
                 }
-                // TODO: work in progress
                 OpCode::Closure => {
                     let idx = self.frame().instr_offset(1);
                     // TODO: any way to remove clone?
-                    let Value::Function(func) = self.chunk().constants[idx as usize].clone() else {
+                    let Some(func) = self
+                        .heap
+                        .function_by_value(&self.chunk().constants[idx as usize])
+                    else {
                         return Err(VmError::RuntimeError(RuntimeError::Other(
                             "Expected function value type.".to_owned(),
                         )));
@@ -547,10 +564,11 @@ impl<W: Write, E: Write> Vm<W, E> {
                             upvalues.push(self.frame().closure.upvalues[upv_idx].clone());
                         }
                     }
-                    self.stack.push(Value::Closure(Closure {
-                        func: Rc::new(func),
+                    let obj_id = self.heap.allocate(Obj::Closure(Closure {
+                        func: Rc::new(func.clone()),
                         upvalues,
                     }));
+                    self.stack.push(Value::Obj(obj_id));
                     self.move_cursor_n(3 + upvalues_count * 2)
                 }
                 OpCode::CloseUpvalue => {
@@ -626,6 +644,23 @@ impl<W: Write, E: Write> Vm<W, E> {
         // For now the current implementation is good enough.
         for i in ids_to_remove.iter().rev() {
             self.open_upvalues.remove(*i);
+        }
+    }
+
+    fn mark_roots(&mut self) {
+        for val in &self.stack {
+            if let Value::Obj(obj_id) = val {
+                // TODO: do we need to check if the object with this ID exists or it's to be
+                // expected at that point? If we wouldn't call this fn from any other less expected
+                // place than we can skip validation. Otherwise add it later.
+                self.heap.mark(obj_id);
+            }
+        }
+
+        for (name, val) in &self.globals {
+            if let Value::Obj(obj_id) = val {
+                self.heap.mark(obj_id);
+            }
         }
     }
 }

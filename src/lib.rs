@@ -251,7 +251,7 @@ impl Chunk {
                     let idx = self.code[*offset + 1];
                     let upvalues_len = self.code[*offset + 2] as usize;
                     let func = &self.constants[idx as usize];
-                    println!("{op:<16} [{idx}] {func} {upvalues_len}");
+                    println!("{op:<16} [{idx}] {} {upvalues_len}", func.display(heap));
                     let mut i = 0;
                     while i < upvalues_len * 2 {
                         let upv_is_local = self.code[*offset + 3 + i];
@@ -344,7 +344,7 @@ impl Chunk {
                         let idx = self.code[offset + 1];
                         let upvalues_len = self.code[offset + 2] as usize;
                         let func = &self.constants[idx as usize];
-                        writeln!(b, "{op} [{idx}] {func} {upvalues_len}")?;
+                        writeln!(b, "{op} [{idx}] {} {upvalues_len}", func.display(heap))?;
                         let mut i = 0;
                         while i < upvalues_len * 2 {
                             let upv_is_local = self.code[offset + 3 + i];
