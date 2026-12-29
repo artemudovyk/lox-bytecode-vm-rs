@@ -4,7 +4,7 @@ use crate::{
     OpCode,
     lexer::{Keyword, Lexer, Literal, Token, TokenKind},
     memory::Heap,
-    value::{Function, Obj, Value},
+    value::{Function, Value},
 };
 
 pub(crate) fn compile(src: &str, heap: &mut Heap) -> Result<Function, Vec<CompileError>> {
@@ -217,8 +217,8 @@ impl<'src, 'heap> Compiler<'src, 'heap> {
                     )?;
                     if self.current.scope_depth == 0 {
                         self.emit(OpCode::DefineGlobal);
-                        let obj_id = self.heap.allocate(Obj::String(ident.lexeme.to_owned()));
-                        let idx = self.push_constant(Value::Obj(obj_id));
+                        let string_id = self.heap.strings.allocate(ident.lexeme.to_owned());
+                        let idx = self.push_constant(Value::String(string_id));
                         self.emit(idx);
                     } else {
                         self.set_local(ident.lexeme)?;
@@ -387,8 +387,8 @@ impl<'src, 'heap> Compiler<'src, 'heap> {
                     self.parse_function(ident)?;
                     if self.current.scope_depth == 0 {
                         self.emit(OpCode::SetGlobal);
-                        let obj_id = self.heap.allocate(Obj::String(ident.to_owned()));
-                        let idx = self.push_constant(Value::Obj(obj_id));
+                        let string_id = self.heap.strings.allocate(ident.to_owned());
+                        let idx = self.push_constant(Value::String(string_id));
                         self.emit(idx);
                     } else {
                         self.set_local(ident)?;
@@ -537,8 +537,8 @@ impl<'src, 'heap> Compiler<'src, 'heap> {
                     if !terminated {
                         todo!("Handle unterminated string");
                     }
-                    let obj_id = self.heap.allocate(Obj::String(s.to_owned()));
-                    self.emit_constant(Value::Obj(obj_id));
+                    let string_id = self.heap.strings.allocate(s.to_owned());
+                    self.emit_constant(Value::String(string_id));
                 }
             },
             TokenKind::Ident => {
@@ -550,15 +550,15 @@ impl<'src, 'heap> Compiler<'src, 'heap> {
                             self.emit_expr(0)?;
                             self.emit(OpCode::SetGlobal);
                             // PERF: wastes space if variable name already in the constant vec
-                            let obj_id = self.heap.allocate(Obj::String(token.lexeme.to_owned()));
-                            let idx = self.push_constant(Value::Obj(obj_id));
+                            let string_id = self.heap.strings.allocate(token.lexeme.to_owned());
+                            let idx = self.push_constant(Value::String(string_id));
                             self.emit(idx);
                         }
                         _ => {
                             self.emit(OpCode::GetGlobal);
                             // PERF: wastes space if variable name already in the constant vec
-                            let obj_id = self.heap.allocate(Obj::String(token.lexeme.to_owned()));
-                            let idx = self.push_constant(Value::Obj(obj_id));
+                            let string_id = self.heap.strings.allocate(token.lexeme.to_owned());
+                            let idx = self.push_constant(Value::String(string_id));
                             self.emit(idx);
                         }
                     }
@@ -579,9 +579,8 @@ impl<'src, 'heap> Compiler<'src, 'heap> {
                             } else {
                                 self.emit(OpCode::SetGlobal);
                                 // PERF: wastes space if variable name already in the constant vec
-                                let obj_id =
-                                    self.heap.allocate(Obj::String(token.lexeme.to_owned()));
-                                let global_idx = self.push_constant(Value::Obj(obj_id));
+                                let string_id = self.heap.strings.allocate(token.lexeme.to_owned());
+                                let global_idx = self.push_constant(Value::String(string_id));
                                 self.emit(global_idx);
                             }
                         }
@@ -596,9 +595,8 @@ impl<'src, 'heap> Compiler<'src, 'heap> {
                             } else {
                                 self.emit(OpCode::GetGlobal);
                                 // PERF: wastes space if variable name already in the constant vec
-                                let obj_id =
-                                    self.heap.allocate(Obj::String(token.lexeme.to_owned()));
-                                let global_idx = self.push_constant(Value::Obj(obj_id));
+                                let string_id = self.heap.strings.allocate(token.lexeme.to_owned());
+                                let global_idx = self.push_constant(Value::String(string_id));
                                 self.emit(global_idx);
                             }
                         }
@@ -1293,8 +1291,10 @@ impl<'src, 'heap> Compiler<'src, 'heap> {
         );
 
         // Emit for VM to capture a resulting function as closure
-        let obj_id = self.heap.allocate(Obj::Function(result_func.func.clone()));
-        let idx = self.push_constant(Value::Obj(obj_id));
+        // TODO: most likely i do not need either a clone, or return a function from this or both,
+        // or return an id to lookup it later. Cloning for now to remove an error.
+        let func_id = self.heap.functions.allocate(result_func.func.clone());
+        let idx = self.push_constant(Value::Function(func_id));
         self.emit(OpCode::Closure);
         self.emit(idx);
 
@@ -1767,7 +1767,7 @@ mod tests {
     #[test]
     fn compiles_simple_expression() {
         let src = "1 + 2;";
-        let func = compile(src, &mut Heap::new(10)).unwrap();
+        let func = compile(src, &mut Heap::new()).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1787,7 +1787,7 @@ mod tests {
 1 + 2;
 3 - 4;
         "#;
-        let func = compile(src, &mut Heap::new(10)).unwrap();
+        let func = compile(src, &mut Heap::new()).unwrap();
         // TODO: this bytecode needs to split statements
         let expected = r#"
 0000 2 OP_CONSTANT [0] 1.0
@@ -1811,7 +1811,7 @@ mod tests {
         let src = r#"-1;
 10 - 5;
         "#;
-        let func = compile(src, &mut Heap::new(10)).unwrap();
+        let func = compile(src, &mut Heap::new()).unwrap();
         // TODO: this bytecode needs to split statements
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
@@ -1832,7 +1832,7 @@ mod tests {
     #[test]
     fn multiple_operations_in_expression() {
         let src = r#"1 + 2 + 3 - 4;"#;
-        let func = compile(src, &mut Heap::new(10)).unwrap();
+        let func = compile(src, &mut Heap::new()).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1853,7 +1853,7 @@ mod tests {
     #[test]
     fn lower_precedence_op_before_higher_precedence() {
         let src = r#"1 + 2 * 3;"#;
-        let func = compile(src, &mut Heap::new(10)).unwrap();
+        let func = compile(src, &mut Heap::new()).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1872,7 +1872,7 @@ mod tests {
     #[test]
     fn grouping_takes_precedence() {
         let src = r#"(1 + 2) * 3;"#;
-        let func = compile(src, &mut Heap::new(10)).unwrap();
+        let func = compile(src, &mut Heap::new()).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1891,7 +1891,7 @@ mod tests {
     #[test]
     fn division() {
         let src = r#"4 / 2;"#;
-        let func = compile(src, &mut Heap::new(10)).unwrap();
+        let func = compile(src, &mut Heap::new()).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 4.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1908,7 +1908,7 @@ mod tests {
     #[test]
     fn return_statement() {
         let src = r#"1 + 2;"#;
-        let func = compile(src, &mut Heap::new(10)).unwrap();
+        let func = compile(src, &mut Heap::new()).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -1925,7 +1925,7 @@ mod tests {
     #[test]
     fn return_bool() {
         let src = r#"false;"#;
-        let func = compile(src, &mut Heap::new(10)).unwrap();
+        let func = compile(src, &mut Heap::new()).unwrap();
         let expected = r#"
 0000 1 OP_FALSE
 0001 | OP_POP
@@ -1937,7 +1937,7 @@ mod tests {
         assert_eq!(format!("{}", func.chunk), expected);
 
         let src = r#"true;"#;
-        let func = compile(src, &mut Heap::new(10)).unwrap();
+        let func = compile(src, &mut Heap::new()).unwrap();
         let expected = r#"
 0000 1 OP_TRUE
 0001 | OP_POP
@@ -1952,7 +1952,7 @@ mod tests {
     #[test]
     fn return_nil() {
         let src = r#"nil;"#;
-        let func = compile(src, &mut Heap::new(10)).unwrap();
+        let func = compile(src, &mut Heap::new()).unwrap();
         let expected = r#"
 0000 1 OP_NIL
 0001 | OP_POP
@@ -1967,7 +1967,7 @@ mod tests {
     #[test]
     fn not() {
         let src = r#"!true;"#;
-        let func = compile(src, &mut Heap::new(10)).unwrap();
+        let func = compile(src, &mut Heap::new()).unwrap();
         let expected = r#"
 0000 1 OP_TRUE
 0001 | OP_NOT
@@ -1983,7 +1983,7 @@ mod tests {
     #[test]
     fn eq() {
         let src = r#"true == false;"#;
-        let func = compile(src, &mut Heap::new(10)).unwrap();
+        let func = compile(src, &mut Heap::new()).unwrap();
         let expected = r#"
 0000 1 OP_TRUE
 0001 | OP_FALSE
@@ -2000,7 +2000,7 @@ mod tests {
     #[test]
     fn not_eq() {
         let src = r#"true != false;"#;
-        let func = compile(src, &mut Heap::new(10)).unwrap();
+        let func = compile(src, &mut Heap::new()).unwrap();
         let expected = r#"
 0000 1 OP_TRUE
 0001 | OP_FALSE
@@ -2018,7 +2018,7 @@ mod tests {
     #[test]
     fn greater() {
         let src = r#"1 > 2;"#;
-        let func = compile(src, &mut Heap::new(10)).unwrap();
+        let func = compile(src, &mut Heap::new()).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -2035,7 +2035,7 @@ mod tests {
     #[test]
     fn greater_eq() {
         let src = r#"1 >= 2;"#;
-        let func = compile(src, &mut Heap::new(10)).unwrap();
+        let func = compile(src, &mut Heap::new()).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -2053,7 +2053,7 @@ mod tests {
     #[test]
     fn less() {
         let src = r#"1 < 2;"#;
-        let func = compile(src, &mut Heap::new(10)).unwrap();
+        let func = compile(src, &mut Heap::new()).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -2070,7 +2070,7 @@ mod tests {
     #[test]
     fn less_eq() {
         let src = r#"1 <= 2;"#;
-        let func = compile(src, &mut Heap::new(10)).unwrap();
+        let func = compile(src, &mut Heap::new()).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
 0002 | OP_CONSTANT [1] 2.0
@@ -2088,7 +2088,7 @@ mod tests {
     #[test]
     fn combo_of_arithmetic_and_comparison_operators() {
         let src = r#"!(5 - 4 > 3 * 2 == !nil);"#;
-        let func = compile(src, &mut Heap::new(10)).unwrap();
+        let func = compile(src, &mut Heap::new()).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 5.0
 0002 | OP_CONSTANT [1] 4.0
@@ -2113,7 +2113,7 @@ mod tests {
     #[test]
     fn string() {
         let src = r#""string";"#;
-        let mut heap = Heap::new(10);
+        let mut heap = Heap::new();
         let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] "string"
@@ -2129,7 +2129,7 @@ mod tests {
     #[test]
     fn print_stmt() {
         let src = r#"print "my-string";"#;
-        let mut heap = Heap::new(10);
+        let mut heap = Heap::new();
         let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] "my-string"
@@ -2145,7 +2145,7 @@ mod tests {
     #[test]
     fn global_var_declaration_with_init_value() {
         let src = r#"var x = 1.0;"#;
-        let mut heap = Heap::new(10);
+        let mut heap = Heap::new();
         let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 1 OP_CONSTANT [0] 1.0
@@ -2161,7 +2161,7 @@ mod tests {
     #[test]
     fn global_var_declaration_without_init_value() {
         let src = r#"var x;"#;
-        let mut heap = Heap::new(10);
+        let mut heap = Heap::new();
         let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 1 OP_NIL
@@ -2180,7 +2180,7 @@ mod tests {
 var x;
 print x;
 "#;
-        let mut heap = Heap::new(10);
+        let mut heap = Heap::new();
         let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 2 OP_NIL
@@ -2201,7 +2201,7 @@ print x;
 var x;
 x = 1;
 "#;
-        let mut heap = Heap::new(10);
+        let mut heap = Heap::new();
         let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 2 OP_NIL
@@ -2226,7 +2226,7 @@ var a;
     var b;
 }
 "#;
-        let mut heap = Heap::new(10);
+        let mut heap = Heap::new();
         let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 2 OP_NIL
@@ -2251,7 +2251,7 @@ var a;
     var b = 1;
 }
 "#;
-        let mut heap = Heap::new(10);
+        let mut heap = Heap::new();
         let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 2 OP_NIL
@@ -2270,7 +2270,7 @@ var a;
     #[test]
     fn if_stmt() {
         let src = r#"if (true) print("condition was truthy");"#;
-        let mut heap = Heap::new(10);
+        let mut heap = Heap::new();
         let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 1 OP_TRUE
@@ -2296,7 +2296,7 @@ if (true) {
     print "second print";
 }
 "#;
-        let mut heap = Heap::new(10);
+        let mut heap = Heap::new();
         let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 2 OP_TRUE
@@ -2343,7 +2343,7 @@ if (false) {
 }
 print "prints no matter what";
     "#;
-        let mut heap = Heap::new(10);
+        let mut heap = Heap::new();
         let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 2 OP_FALSE
@@ -2368,7 +2368,7 @@ print "prints no matter what";
     #[test]
     fn and_operator() {
         let src = r#"false and true;"#;
-        let mut heap = Heap::new(10);
+        let mut heap = Heap::new();
         let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 1 OP_FALSE
@@ -2387,7 +2387,7 @@ print "prints no matter what";
     #[test]
     fn or_operator() {
         let src = r#"false or true;"#;
-        let mut heap = Heap::new(10);
+        let mut heap = Heap::new();
         let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 1 OP_FALSE
@@ -2411,7 +2411,7 @@ while (true) {
     print "infinite";
 }
         "#;
-        let mut heap = Heap::new(10);
+        let mut heap = Heap::new();
         let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 2 OP_TRUE
@@ -2436,7 +2436,7 @@ for (var i = 0; i < 10; i = i + 1) {
     print i;
 }
 "#;
-        let mut heap = Heap::new(10);
+        let mut heap = Heap::new();
         let func = compile(src, &mut heap).unwrap();
 
         // NOTE: Got confused for a second why two OP_POP required at the end of the expected
@@ -2478,7 +2478,7 @@ fun foo() {
 }
 "#;
         // main chunk
-        let mut heap = Heap::new(10);
+        let mut heap = Heap::new();
         let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 4 OP_CLOSURE [0] <fun foo> 0
@@ -2491,12 +2491,10 @@ fun foo() {
         assert_eq!(func.chunk.fmt_to_string(&mut heap).unwrap(), expected);
 
         // foo() chunk
-        let Value::Obj(obj_id) = &func.chunk.constants[0] else {
+        let Value::Function(func_id) = &func.chunk.constants[0] else {
             panic!("Unexpected foo type");
         };
-        let Obj::Function(foo) = heap.get(obj_id).cloned().unwrap() else {
-            panic!("Unexpected foo type");
-        };
+        let foo = heap.functions.get(func_id).unwrap().clone();
         let expected_foo = r#"
 0000 3 OP_CONSTANT [0] "in foo"
 0002 | OP_PRINT
@@ -2517,7 +2515,7 @@ fun foo() {
 
 foo();
 "#;
-        let mut heap = Heap::new(10);
+        let mut heap = Heap::new();
         let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 4 OP_CLOSURE [0] <fun foo> 0
@@ -2542,7 +2540,7 @@ fun hello(msg) {
 
 hello("Artem");
 "#;
-        let mut heap = Heap::new(10);
+        let mut heap = Heap::new();
         let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 4 OP_CLOSURE [0] <fun hello> 0
@@ -2564,7 +2562,7 @@ hello("Artem");
         let src = r#"
 print "Hello World";
 "#;
-        let mut heap = Heap::new(10);
+        let mut heap = Heap::new();
         let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 2 OP_CONSTANT [0] "Hello World"
@@ -2585,7 +2583,7 @@ fun foo() {
     return false;
 }
 "#;
-        let mut heap = Heap::new(10);
+        let mut heap = Heap::new();
         let func = compile(src, &mut heap).unwrap();
         let expected_foo = r#"
 0000 3 OP_CONSTANT [0] "in foo"
@@ -2595,10 +2593,10 @@ fun foo() {
 "#
         .strip_prefix("\n")
         .unwrap();
-        let foo = heap
-            .function_by_value(&func.chunk.constants[0])
-            .unwrap()
-            .clone();
+        let Value::Function(func_id) = &func.chunk.constants[0] else {
+            panic!("Unexpected value type");
+        };
+        let foo = heap.functions.get(func_id).unwrap().clone();
         assert_eq!(foo.chunk.fmt_to_string(&mut heap).unwrap(), expected_foo);
     }
 
@@ -2613,7 +2611,7 @@ fun foo() {
 }
 "#;
         // main chunk
-        let mut heap = Heap::new(10);
+        let mut heap = Heap::new();
         let func = compile(src, &mut heap).unwrap();
         let expected_foo = r#"
 0000 3 OP_CONSTANT [0] "in foo"
@@ -2630,10 +2628,10 @@ fun foo() {
 "#
         .strip_prefix("\n")
         .unwrap();
-        let closure = heap
-            .function_by_value(&func.chunk.constants[0])
-            .unwrap()
-            .clone();
+        let Value::Function(func_id) = &func.chunk.constants[0] else {
+            panic!("Unexpected value type");
+        };
+        let closure = heap.functions.get(func_id).unwrap().clone();
         assert_eq!(
             closure.chunk.fmt_to_string(&mut heap).unwrap(),
             expected_foo
@@ -2647,7 +2645,7 @@ var x = 0;
 return x;
 "#;
 
-        let mut heap = Heap::new(10);
+        let mut heap = Heap::new();
         let Err(errs) = compile(src, &mut heap) else {
             panic!("Expected compile error.")
         };
@@ -2674,7 +2672,7 @@ fun outer() {
 outer();
 "#;
         // main chunk
-        let mut heap = Heap::new(10);
+        let mut heap = Heap::new();
         let func = compile(src, &mut heap).unwrap();
         let expected = r#"
 0000 2 OP_CONSTANT [0] "global"
@@ -2692,10 +2690,10 @@ outer();
         assert_eq!(func.chunk.fmt_to_string(&mut heap).unwrap(), expected);
 
         // makeClosure
-        let outer = heap
-            .function_by_value(&func.chunk.constants[2])
-            .unwrap()
-            .clone();
+        let Value::Function(func_id) = dbg!(&func.chunk.constants[2]) else {
+            panic!("Unexpected value type");
+        };
+        let outer = heap.functions.get(func_id).unwrap().clone();
         let expected_outer = r#"
 0000 4 OP_CONSTANT [0] "outer"
 0002 | OP_SET_LOCAL [1]
@@ -2718,10 +2716,10 @@ outer();
         );
 
         // closure
-        let inner = heap
-            .function_by_value(&outer.chunk.constants[1])
-            .unwrap()
-            .clone();
+        let Value::Function(func_id) = &outer.chunk.constants[1] else {
+            panic!("Unexpected value type");
+        };
+        let inner = heap.functions.get(func_id).unwrap().clone();
         let expected_inner = r#"
 0000 6 OP_GET_UPVALUE [0]
 0002 | OP_PRINT

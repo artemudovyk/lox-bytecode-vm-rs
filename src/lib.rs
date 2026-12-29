@@ -1,8 +1,5 @@
 use crate::{memory::Heap, value::Value};
-use std::{
-    fmt::Display,
-    io::{Write as _, stdout},
-};
+use std::{fmt::Display, io::Write as _};
 
 pub mod compiler;
 pub mod lexer;
@@ -283,7 +280,7 @@ impl Chunk {
         self.code.last().is_some_and(|c| *c == OpCode::Return as u8)
     }
 
-    #[cfg(test)]
+    #[allow(dead_code)]
     fn fmt_to_string(&self, heap: &mut Heap) -> std::io::Result<String> {
         let mut buf = Vec::new();
         // Simply to not create exclusive reference for each write!/writeln! call.

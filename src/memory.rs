@@ -1,83 +1,99 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, marker::PhantomData};
 
-use crate::value::{Function, Obj, Value};
+use crate::value::{Closure, Function, NativeFunction, UpvalueLoc};
 
 const DEBUG_STRESS_GC: bool = true;
 
 pub struct Heap {
-    objs: Vec<Option<Obj>>,
-    /// Stores IDs of cleared objects in self.objs. If empty, then new object will be simply pushed
-    /// at the end of self.ojbs.
-    free_ids: HashSet<usize>,
-    marked_objs: HashSet<usize>,
+    pub(crate) strings: Arena<String>,
+    pub(crate) functions: Arena<Function>,
+    pub(crate) closures: Arena<Closure>,
+    pub(crate) native_functions: Arena<NativeFunction>,
+    pub(crate) upvalues: Arena<UpvalueLoc>,
 }
 
 impl Heap {
-    pub(crate) fn new(capacity: usize) -> Self {
+    pub(crate) fn new() -> Self {
         Self {
-            objs: Vec::with_capacity(capacity),
-            free_ids: HashSet::new(),
-            marked_objs: HashSet::new(),
+            strings: Arena::new(),
+            functions: Arena::new(),
+            closures: Arena::new(),
+            native_functions: Arena::new(),
+            upvalues: Arena::new(),
         }
-    }
-
-    /// Allocates an object on the heap. Reuses emptied slots whenever possible.
-    pub(crate) fn allocate(&mut self, obj: Obj) -> ObjId {
-        println!("=> Allocating {obj:?}");
-        if let Some(id) = self.free_ids.iter().next().cloned() {
-            self.objs[id] = Some(obj);
-            self.free_ids.remove(&id);
-            ObjId(id)
-        } else {
-            self.objs.push(Some(obj));
-            ObjId(self.objs.len() - 1)
-        }
-    }
-
-    pub(crate) fn get(&self, id: &ObjId) -> Option<&Obj> {
-        self.objs.get(id.0).and_then(|v| v.as_ref())
-    }
-
-    pub(crate) fn function_by_value(&self, val: &Value) -> Option<&Function> {
-        let Value::Obj(id) = val else {
-            return None;
-        };
-        match self.objs.get(id.0)? {
-            Some(Obj::Function(func)) => Some(func),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn set(&mut self, id: &ObjId, obj: Obj) {
-        self.objs[id.0] = Some(obj);
-    }
-
-    pub(crate) fn mark(&mut self, id: &ObjId) {
-        self.marked_objs.insert(id.0);
-        println!("=> Marked {id:?}");
-    }
-
-    #[inline]
-    fn remove(&mut self, id: &ObjId) {
-        self.objs[id.0] = None;
-    }
-
-    pub(crate) fn collect_garbage(&mut self) {
-        println!("=> GC start");
-        for idx in self.marked_objs.drain() {
-            println!("=> Collecting object[{idx}]");
-            self.objs[idx] = None;
-            self.free_ids.insert(idx);
-        }
-        println!("=> GC end");
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct ObjId(usize);
+pub struct Arena<T> {
+    values: Vec<Option<T>>,
+    /// Stores IDs of cleared objects in self.objs. If empty, then new object will be simply pushed
+    /// at the end of self.objs.
+    free_idxs: HashSet<usize>,
+    marked_idxs: HashSet<usize>,
+}
 
-impl std::fmt::Display for ObjId {
+impl<T> Arena<T> {
+    fn new() -> Self {
+        Self {
+            values: Vec::new(),
+            free_idxs: HashSet::new(),
+            marked_idxs: HashSet::new(),
+        }
+    }
+
+    pub(crate) fn allocate(&mut self, val: T) -> Id<T> {
+        if let Some(id) = self.free_idxs.iter().next().cloned() {
+            self.values[id] = Some(val);
+            self.free_idxs.remove(&id);
+            Id::new(id)
+        } else {
+            self.values.push(Some(val));
+            Id::new(self.values.len() - 1)
+        }
+    }
+
+    pub(crate) fn get(&self, id: &Id<T>) -> Option<&T> {
+        self.values.get(id.idx).and_then(|v| v.as_ref())
+    }
+
+    pub(crate) fn set(&mut self, id: &Id<T>, val: T) {
+        self.values[id.idx] = Some(val);
+    }
+
+    pub(crate) fn mark(&mut self, id: &Id<T>) {
+        self.marked_idxs.insert(id.idx);
+    }
+
+    #[inline]
+    fn remove(&mut self, id: &Id<T>) {
+        self.values[id.idx] = None;
+    }
+
+    pub(crate) fn collect_garbage(&mut self) {
+        for idx in self.marked_idxs.drain() {
+            self.values[idx] = None;
+            self.free_idxs.insert(idx);
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct Id<T> {
+    idx: usize,
+    _phantom: PhantomData<T>,
+}
+
+impl<T> Id<T> {
+    fn new(idx: usize) -> Self {
+        Self {
+            idx,
+            _phantom: PhantomData,
+        }
+    }
+}
+
+impl<T> std::fmt::Display for Id<T> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}", self.0)
+        write!(f, "{}[{}]", std::any::type_name::<Self>(), self.idx)
     }
 }

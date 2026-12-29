@@ -7,7 +7,7 @@ use std::{
 
 use crate::{
     Chunk,
-    memory::{Heap, ObjId},
+    memory::{Heap, Id},
     vm::RuntimeError,
 };
 
@@ -16,7 +16,14 @@ pub enum Value {
     Number(f64),
     Bool(bool),
     Nil,
-    Obj(ObjId),
+    String(Id<String>),
+    // TODO: function are not really exposed as values though, as they should be immediately
+    // converted to closures, so keeping them as a Value variant seems kinda wrong. Come back to it
+    // later.
+    Function(Id<Function>),
+    Closure(Id<Closure>),
+    NativeFunction(Id<NativeFunction>),
+    Upvalue(Id<UpvalueLoc>),
 }
 
 impl Value {
@@ -32,34 +39,52 @@ impl Value {
             Self::Bool(b) => format!("{b}"),
             Self::Nil => "nil".to_owned(),
             // Self::Obj(id) => write!(f, "<obj {}>", id),
-            Self::Obj(obj_id) => {
-                let obj = heap.get(obj_id).expect("Should be a value.");
-                match obj {
-                    Obj::String(s) => format!("\"{s}\""),
-                    Obj::Function(fun) => format!("{}", fun),
-                    Obj::NativeFunction(nfun) => format!("{}", nfun),
-                    Obj::Closure(closure) => format!("{}", closure.func),
-                    Obj::Upvalue(_) => unreachable!("Not expected to be displayed."),
-                }
+            // Self::Obj(obj_id) => {
+            //     let obj = heap.get(obj_id).expect("Should be a value.");
+            //     match obj {
+            //         Obj::NativeFunction(nfun) => format!("{}", nfun),
+            //         Obj::Upvalue(_) => unreachable!("Not expected to be displayed."),
+            //     }
+            // }
+            Self::String(id) => {
+                let s = heap.strings.get(id).expect("Should be a value.");
+                format!("\"{s}\"")
+            }
+            Self::Function(id) => {
+                let func = heap.functions.get(id).expect("Should be a value.");
+                format!("{}", func)
+            }
+            Self::Closure(id) => {
+                let closure = heap.closures.get(id).expect("Should be a value.");
+                format!("{}", closure.func)
+            }
+            Self::NativeFunction(id) => {
+                let nfun = heap.native_functions.get(id).expect("Should be a value.");
+                format!("{}", nfun)
+            }
+            Self::Upvalue(id) => {
+                let upv = heap.upvalues.get(id).expect("Should be a value.");
+                upv.display(heap).to_string()
             }
         }
     }
 
     pub(crate) fn add(self, rhs: Self, heap: &mut Heap) -> Result<Self, RuntimeError> {
+        // TODO: handle upvalues
         match (self, rhs) {
             (Self::Number(a), Self::Number(b)) => Ok(Self::Number(a + b)),
-            // TODO: handle a case when the right side is upvalue?
-            (Self::Obj(obj_id_a), Self::Obj(obj_id_b)) => {
-                let obj_a = heap.get(&obj_id_a).expect("Should be a value");
-                let obj_b = heap.get(&obj_id_b).expect("Should be a value");
-                match (obj_a, obj_b) {
-                    (Obj::String(a), Obj::String(b)) => {
-                        let obj = Obj::String(format!("{a}{b}"));
-                        let obj_id = heap.allocate(obj);
-                        Ok(Self::Obj(obj_id))
-                    }
-                    _ => Err(RuntimeError::UnsupportedOperands),
-                }
+            // TODO: handle a case when the right side is upvalue to a string
+            (Self::String(string_id_a), Self::String(string_id_b)) => {
+                let a = heap
+                    .strings
+                    .get(&string_id_a)
+                    .expect("Should be a valid string.");
+                let b = heap
+                    .strings
+                    .get(&string_id_b)
+                    .expect("Should be a valid string.");
+                let res_string_id = heap.strings.allocate(format!("{a}{b}"));
+                Ok(Self::String(res_string_id))
             }
             _ => Err(RuntimeError::UnsupportedOperands),
         }
@@ -78,7 +103,11 @@ impl Display for Value {
             }
             Self::Bool(b) => write!(f, "{b}"),
             Self::Nil => write!(f, "nil"),
-            Self::Obj(obj_id) => write!(f, "{}", obj_id),
+            Self::String(id) => write!(f, "String[{}]", id),
+            Self::Function(id) => write!(f, "Function[{}]", id),
+            Self::Closure(id) => write!(f, "Closure[{}]", id),
+            Self::NativeFunction(id) => write!(f, "NativeFunction[{}]", id),
+            Self::Upvalue(id) => write!(f, "Upvalue[{}]", id),
         }
     }
 }
@@ -159,9 +188,9 @@ impl Not for Value {
 
 #[derive(Debug, Clone)]
 pub enum Obj {
-    String(String),
+    String(Id<String>),
     Upvalue(ObjUpvalue),
-    Function(Function),
+    Function(Id<Function>),
     NativeFunction(NativeFunction),
     Closure(Closure),
 }
@@ -201,6 +230,7 @@ impl std::fmt::Display for Function {
     }
 }
 
+// TODO: come up with the better name so that it's not that easy to mix it with the NativeFunction struct name
 pub type NativeFn = fn(&[Value]) -> Result<Value, String>;
 
 #[allow(dead_code)]
