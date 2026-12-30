@@ -1,6 +1,6 @@
 use std::{collections::HashSet, marker::PhantomData};
 
-use crate::value::{Closure, Function, NativeFunction, UpvalueLoc};
+use crate::value::{Closure, Function, NativeFunction, Upvalue};
 
 const DEBUG_STRESS_GC: bool = true;
 
@@ -9,7 +9,7 @@ pub struct Heap {
     pub(crate) functions: Arena<Function>,
     pub(crate) closures: Arena<Closure>,
     pub(crate) native_functions: Arena<NativeFunction>,
-    pub(crate) upvalues: Arena<UpvalueLoc>,
+    pub(crate) upvalues: Arena<Upvalue>,
 }
 
 impl Heap {

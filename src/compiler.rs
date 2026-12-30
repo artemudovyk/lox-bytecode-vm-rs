@@ -42,7 +42,7 @@ struct FuncState<'src> {
     /// `0` represents global scope. Everything else - local.
     scope_depth: usize,
     locals: Vec<Local<'src>>,
-    upvalues: Vec<Upvalue>,
+    upvalues: Vec<CompilerUpvalue>,
 }
 
 impl<'src> FuncState<'src> {
@@ -991,7 +991,7 @@ impl<'src, 'heap> Compiler<'src, 'heap> {
             return Some(idx);
         }
 
-        self.current.upvalues.push(Upvalue {
+        self.current.upvalues.push(CompilerUpvalue {
             is_local,
             idx: upvalue,
         });
@@ -1545,7 +1545,7 @@ impl<'src> TryFrom<Token<'src>> for Atom<'src> {
 }
 
 #[derive(Debug, Clone)]
-struct Upvalue {
+struct CompilerUpvalue {
     is_local: bool,
     idx: u8,
 }

@@ -21,7 +21,7 @@ pub enum Value {
     Function(Id<Function>),
     Closure(Id<Closure>),
     NativeFunction(Id<NativeFunction>),
-    Upvalue(Id<UpvalueLoc>),
+    Upvalue(Id<Upvalue>),
 }
 
 impl Value {
@@ -67,6 +67,7 @@ impl Value {
         }
     }
 
+    // TODO: worth moving into VM itself so we don't need to pass heap reference? Same for other traits.
     pub(crate) fn add(self, rhs: Self, heap: &mut Heap) -> Result<Self, RuntimeError> {
         // TODO: handle upvalues
         match (self, rhs) {
@@ -185,15 +186,6 @@ impl Not for Value {
 }
 
 #[derive(Debug, Clone)]
-pub enum Obj {
-    String(Id<String>),
-    Upvalue(ObjUpvalue),
-    Function(Id<Function>),
-    NativeFunction(NativeFunction),
-    Closure(Closure),
-}
-
-#[derive(Debug, Clone)]
 pub struct Function {
     pub(crate) name: String,
     // Number of arguments
@@ -248,29 +240,18 @@ impl std::fmt::Display for NativeFunction {
 #[derive(Debug, Clone)]
 pub struct Closure {
     pub(crate) func: Id<Function>,
-    pub(crate) upvalues: Vec<Id<UpvalueLoc>>,
+    pub(crate) upvalues: Vec<Id<Upvalue>>,
 }
 
 #[derive(Debug, Clone)]
-pub struct ObjUpvalue {
-    pub(crate) loc: UpvalueLoc,
-}
-
-impl ObjUpvalue {
-    pub fn new(loc: *mut Value) -> Self {
-        Self {
-            loc: UpvalueLoc::Stack(loc),
-        }
-    }
-}
-
-#[derive(Debug, Clone)]
-pub enum UpvalueLoc {
+pub enum Upvalue {
+    // TODO: worth moving away from raw pointer? Value on the stack is not moving anywhere though,
+    // so it should be pretty safe to leave as it is.
     Stack(*mut Value),
     Heap(Box<Value>),
 }
 
-impl UpvalueLoc {
+impl Upvalue {
     pub(crate) fn set(&mut self, value: Value) {
         match self {
             Self::Stack(ptr) => unsafe {
@@ -299,7 +280,7 @@ impl UpvalueLoc {
     }
 }
 
-impl Deref for UpvalueLoc {
+impl Deref for Upvalue {
     type Target = Value;
 
     fn deref(&self) -> &Self::Target {
@@ -310,7 +291,7 @@ impl Deref for UpvalueLoc {
     }
 }
 
-impl PartialEq for UpvalueLoc {
+impl PartialEq for Upvalue {
     fn eq(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Stack(s1), Self::Stack(s2)) => s1 == s2,
@@ -320,7 +301,7 @@ impl PartialEq for UpvalueLoc {
     }
 }
 
-impl PartialEq<*mut Value> for UpvalueLoc {
+impl PartialEq<*mut Value> for Upvalue {
     fn eq(&self, other: &*mut Value) -> bool {
         match self {
             Self::Stack(v) => v == other,
@@ -329,7 +310,7 @@ impl PartialEq<*mut Value> for UpvalueLoc {
     }
 }
 
-impl PartialOrd<*mut Value> for UpvalueLoc {
+impl PartialOrd<*mut Value> for Upvalue {
     fn partial_cmp(&self, other: &*mut Value) -> Option<std::cmp::Ordering> {
         match self {
             Self::Stack(v) => Some(v.cmp(other)),

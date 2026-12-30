@@ -8,7 +8,7 @@ use crate::{
     Chunk, OpCode,
     compiler::{CompileError, compile},
     memory::{Heap, Id},
-    value::{Closure, Function, NativeFunction, UpvalueLoc, Value},
+    value::{Closure, Function, NativeFunction, Upvalue, Value},
 };
 
 pub struct Vm<W: Write = io::Stdout, E: Write = io::Stderr> {
@@ -28,7 +28,7 @@ pub struct Vm<W: Write = io::Stdout, E: Write = io::Stderr> {
     writer: W,
     error_writer: E,
     globals: HashMap<String, Value>,
-    open_upvalues: Vec<Id<UpvalueLoc>>,
+    open_upvalues: Vec<Id<Upvalue>>,
 }
 
 impl Vm<io::Stdout> {
@@ -192,8 +192,8 @@ impl<W: Write, E: Write> Vm<W, E> {
                     self.move_cursor();
                 }
                 OpCode::Add => {
-                    // NOTE: we pop values in a backwards order, so we assign the first pop to
-                    // v2 instead of v1. Same for all other binary operators.
+                    // We pop values in a backwards order - that's why we assign the first
+                    // pop to v2 instead of v1. Same for all other binary operators.
                     let Some(v2) = self.stack.pop() else {
                         return Err(VmError::RuntimeError(RuntimeError::Other(
                             "No value on the stack".to_owned(),
@@ -523,7 +523,7 @@ impl<W: Write, E: Write> Vm<W, E> {
                     dbg!(&func.name);
                     let upvalues_count = self.instr_offset(2) as usize;
                     dbg!(upvalues_count);
-                    let mut upvalues: Vec<Id<UpvalueLoc>> = Vec::with_capacity(upvalues_count);
+                    let mut upvalues: Vec<Id<Upvalue>> = Vec::with_capacity(upvalues_count);
                     for i in (0..upvalues_count * 2).step_by(2) {
                         dbg!(&i);
                         let is_local = self.instr_offset(3 + i);
@@ -551,9 +551,7 @@ impl<W: Write, E: Write> Vm<W, E> {
                             {
                                 upvalues.push(*existing_obj_upvalue)
                             } else {
-                                // let obj_upvalue = Rc::new(RefCell::new(ObjUpvalue::new(loc)));
-                                let obj_upvalue =
-                                    self.heap.upvalues.allocate(UpvalueLoc::Stack(loc));
+                                let obj_upvalue = self.heap.upvalues.allocate(Upvalue::Stack(loc));
                                 upvalues.push(obj_upvalue);
                                 // Remember the opened upvalue.
                                 self.open_upvalues.push(obj_upvalue)
@@ -625,12 +623,12 @@ impl<W: Write, E: Write> Vm<W, E> {
                 let upv = self.heap.upvalues.get_mut(&upv_id).unwrap();
                 if *upv > top {
                     match upv {
-                        UpvalueLoc::Heap(_) => {
+                        Upvalue::Heap(_) => {
                             panic!(
                                 "Heap hoisted upvalue should've been popped from this vec already."
                             )
                         }
-                        UpvalueLoc::Stack(_) => {
+                        Upvalue::Stack(_) => {
                             upv.hoist_to_heap();
                             ids_to_remove.push(i)
                         }
