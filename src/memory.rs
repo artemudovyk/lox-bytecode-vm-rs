@@ -56,6 +56,10 @@ impl<T> Arena<T> {
         self.values.get(id.idx).and_then(|v| v.as_ref())
     }
 
+    pub(crate) fn get_mut(&mut self, id: &Id<T>) -> Option<&mut T> {
+        self.values.get_mut(id.idx).and_then(|v| v.as_mut())
+    }
+
     pub(crate) fn set(&mut self, id: &Id<T>, val: T) {
         self.values[id.idx] = Some(val);
     }
@@ -64,8 +68,7 @@ impl<T> Arena<T> {
         self.marked_idxs.insert(id.idx);
     }
 
-    #[inline]
-    fn remove(&mut self, id: &Id<T>) {
+    pub(crate) fn remove(&mut self, id: &Id<T>) {
         self.values[id.idx] = None;
     }
 
@@ -77,7 +80,7 @@ impl<T> Arena<T> {
     }
 }
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub struct Id<T> {
     idx: usize,
     _phantom: PhantomData<T>,
@@ -89,6 +92,15 @@ impl<T> Id<T> {
             idx,
             _phantom: PhantomData,
         }
+    }
+}
+
+// Implement Copy and Clone manually because of the naive Copy implementation when PhantomData<T> is
+// involved that makes the Id type to lose its Copy because underlying T does could not implement it.
+impl<T> Copy for Id<T> {}
+impl<T> Clone for Id<T> {
+    fn clone(&self) -> Self {
+        *self
     }
 }
 

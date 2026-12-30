@@ -1,8 +1,6 @@
 use std::{
-    cell::RefCell,
     fmt::Display,
     ops::{Deref, Div, Mul, Neg, Not, Sub},
-    rc::Rc,
 };
 
 use crate::{
@@ -249,8 +247,8 @@ impl std::fmt::Display for NativeFunction {
 
 #[derive(Debug, Clone)]
 pub struct Closure {
-    pub(crate) func: Rc<Function>,
-    pub(crate) upvalues: Vec<Rc<RefCell<ObjUpvalue>>>,
+    pub(crate) func: Id<Function>,
+    pub(crate) upvalues: Vec<Id<UpvalueLoc>>,
 }
 
 #[derive(Debug, Clone)]
@@ -262,15 +260,6 @@ impl ObjUpvalue {
     pub fn new(loc: *mut Value) -> Self {
         Self {
             loc: UpvalueLoc::Stack(loc),
-        }
-    }
-
-    pub fn hoist_to_heap(&mut self) {
-        match self.loc {
-            UpvalueLoc::Heap(_) => panic!("Upvalue on the heap already."),
-            UpvalueLoc::Stack(ptr) => unsafe {
-                self.loc = UpvalueLoc::Heap(Box::new((*ptr).to_owned()));
-            },
         }
     }
 }
@@ -290,6 +279,22 @@ impl UpvalueLoc {
             Self::Heap(v) => {
                 **v = value;
             }
+        }
+    }
+
+    pub(crate) fn as_value(&self) -> &Value {
+        match self {
+            Self::Stack(ptr) => unsafe { ptr.as_ref_unchecked() },
+            Self::Heap(v) => v.as_ref(),
+        }
+    }
+
+    pub fn hoist_to_heap(&mut self) {
+        match self {
+            Self::Heap(_) => panic!("Upvalue on the heap already."),
+            Self::Stack(ptr) => unsafe {
+                *self = Self::Heap(Box::new((**ptr).to_owned()));
+            },
         }
     }
 }

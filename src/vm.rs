@@ -1,16 +1,14 @@
 use std::{
-    cell::RefCell,
     collections::HashMap,
     io::{self, Write},
-    rc::Rc,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 use crate::{
     Chunk, OpCode,
     compiler::{CompileError, compile},
-    memory::Heap,
-    value::{Closure, NativeFunction, ObjUpvalue, UpvalueLoc, Value},
+    memory::{Heap, Id},
+    value::{Closure, Function, NativeFunction, UpvalueLoc, Value},
 };
 
 pub struct Vm<W: Write = io::Stdout, E: Write = io::Stderr> {
@@ -30,7 +28,7 @@ pub struct Vm<W: Write = io::Stdout, E: Write = io::Stderr> {
     writer: W,
     error_writer: E,
     globals: HashMap<String, Value>,
-    open_upvalues: Vec<Rc<RefCell<ObjUpvalue>>>,
+    open_upvalues: Vec<Id<UpvalueLoc>>,
 }
 
 impl Vm<io::Stdout> {
@@ -80,10 +78,11 @@ impl<W: Write, E: Write> Vm<W, E> {
             }
         };
         func.chunk.disassemble("chunk", &mut self.heap);
+        let func_id = self.heap.functions.allocate(func);
         self.stack.push(Value::Nil);
         self.frames.push(CallFrame::new(
             Closure {
-                func: Rc::new(func),
+                func: func_id,
                 upvalues: Vec::new(),
             },
             0,
@@ -106,9 +105,16 @@ impl<W: Write, E: Write> Vm<W, E> {
         &mut self.frames[idx]
     }
 
+    fn frame_func(&self) -> &Function {
+        self.heap
+            .functions
+            .get(&self.frames[self.frames.len() - 1].closure.func)
+            .unwrap()
+    }
+
     /// Current chunk.
     fn chunk(&self) -> &Chunk {
-        &self.frames[self.frames.len() - 1].closure.func.chunk
+        &self.frame_func().chunk
     }
 
     fn interpret_cur_frame(&mut self) -> Result<(), VmError> {
@@ -130,7 +136,7 @@ impl<W: Write, E: Write> Vm<W, E> {
                     if self.frame_idx() == 0 {
                         println!("==========  main ==========");
                     } else {
-                        println!("========== {} ==========", self.frame().closure.func.name);
+                        println!("========== {} ==========", self.frame_func().name);
                     }
                     last_frame = self.frame_idx() as isize;
                 }
@@ -138,26 +144,27 @@ impl<W: Write, E: Write> Vm<W, E> {
                 for val in &self.stack {
                     print!(" {} ", val);
                 }
-                println!("]"); // let start = self.chunk().code.as_ptr();
-                self.frames[self.frames.len() - 1]
-                    .closure
-                    .func
-                    .chunk
-                    .disassemble_instruction(
-                        // Pointer math to calculate offset from the start of the vec to cursor to reuse
-                        // existing `Chunk::disassemble_instruction()` method.
-                        // &mut (dbg!(self.frame().ip.offset_from(start)) as usize),
-                        &mut self.frame().ip.clone(),
-                        &mut self.heap,
-                    );
+                println!("]");
+                let func = self
+                    .heap
+                    .functions
+                    .get(&self.frames[self.frames.len() - 1].closure.func)
+                    .unwrap()
+                    .clone();
+                func.chunk.disassemble_instruction(
+                    // Pointer math to calculate offset from the start of the vec to cursor to reuse
+                    // existing `Chunk::disassemble_instruction()` method.
+                    // &mut (dbg!(self.frame().ip.offset_from(start)) as usize),
+                    &mut self.frame().ip.clone(),
+                    &mut self.heap,
+                );
             }
-            match OpCode::try_from(self.frame_mut().instr())
+            match OpCode::try_from(self.instr())
                 .map_err(|_| RuntimeError::Other("Unknown OpCode.".to_owned()))?
             {
                 OpCode::Constant => {
-                    self.stack.push(
-                        self.chunk().constants[self.frame().instr_offset(1) as usize].clone(),
-                    );
+                    self.stack
+                        .push(self.chunk().constants[self.instr_offset(1) as usize].clone());
                     self.move_cursor_n(2);
                 }
                 OpCode::True => {
@@ -311,7 +318,7 @@ impl<W: Write, E: Write> Vm<W, E> {
                         )));
                     };
                     let Value::String(string_id) =
-                        &self.chunk().constants[self.frame().instr_offset(1) as usize].clone()
+                        &self.chunk().constants[self.instr_offset(1) as usize].clone()
                     else {
                         return Err(VmError::RuntimeError(RuntimeError::Other(
                             "Unexpected identifier type".to_owned(),
@@ -327,7 +334,7 @@ impl<W: Write, E: Write> Vm<W, E> {
                 }
                 OpCode::GetGlobal => {
                     let Value::String(string_id) =
-                        &self.chunk().constants[self.frame().instr_offset(1) as usize].clone()
+                        &self.chunk().constants[self.instr_offset(1) as usize].clone()
                     else {
                         return Err(VmError::RuntimeError(RuntimeError::Other(
                             "Unexpected identifier type".to_owned(),
@@ -348,7 +355,7 @@ impl<W: Write, E: Write> Vm<W, E> {
                 }
                 OpCode::SetGlobal => {
                     let Value::String(string_id) =
-                        &self.chunk().constants[self.frame().instr_offset(1) as usize]
+                        &self.chunk().constants[self.instr_offset(1) as usize]
                     else {
                         return Err(VmError::RuntimeError(RuntimeError::Other(
                             "Unexpected identifier type".to_owned(),
@@ -375,8 +382,8 @@ impl<W: Write, E: Write> Vm<W, E> {
                 }
                 OpCode::GetLocal => {
                     // It's important to access locals on the stack using the frame's slot offset.
-                    let local = &self.stack
-                        [self.frame().slot_offset + self.frame().instr_offset(1) as usize];
+                    let local =
+                        &self.stack[self.frame().slot_offset + self.instr_offset(1) as usize];
                     self.stack.push(local.clone());
                     self.move_cursor_n(2);
                 }
@@ -385,32 +392,30 @@ impl<W: Write, E: Write> Vm<W, E> {
                         return Err(VmError::RuntimeError(RuntimeError::StackEmpty));
                     };
                     // It's important to access locals on the stack using the frame's slot offset.
-                    let idx = self.frame().slot_offset + self.frame().instr_offset(1) as usize;
+                    let idx = self.frame().slot_offset + self.instr_offset(1) as usize;
                     self.stack[idx] = val.clone();
                     self.move_cursor_n(2);
                 }
                 OpCode::GetUpvalue => {
-                    let upv_idx = self.frame().instr_offset(1);
-                    let v = (*self.frame().closure.upvalues[upv_idx as usize].borrow().loc).clone();
-                    self.stack.push(v);
+                    let upv_idx = self.instr_offset(1);
+                    let v = self
+                        .heap
+                        .upvalues
+                        .get(&self.frame().closure.upvalues[upv_idx as usize])
+                        .unwrap();
+                    self.stack.push(v.as_value().clone());
                     self.move_cursor_n(2);
                 }
                 OpCode::SetUpvalue => {
-                    let upv_idx = self.frame().instr_offset(1);
+                    let upv_idx = self.instr_offset(1);
                     let val = self
                         .stack
                         .last()
                         .expect("Expect at least 1 value on the stack.")
                         .clone();
-                    self.frame()
-                        .closure
-                        .upvalues
-                        .get(upv_idx as usize)
-                        .as_ref()
-                        .expect("Expect upvalue with a given index.")
-                        .borrow_mut()
-                        .loc
-                        .set(val);
+                    let upv_id = self.frame().closure.upvalues[upv_idx as usize];
+                    let upv = self.heap.upvalues.get_mut(&upv_id).unwrap();
+                    upv.set(val);
                     self.move_cursor_n(2);
                 }
                 OpCode::JumpIfFalse => {
@@ -425,8 +430,8 @@ impl<W: Write, E: Write> Vm<W, E> {
                         }
                     };
                     if !cond {
-                        let b1 = self.frame().instr_offset(1);
-                        let b2 = self.frame().instr_offset(2);
+                        let b1 = self.instr_offset(1);
+                        let b2 = self.instr_offset(2);
                         let jump_count = u16::from_be_bytes([b1, b2]);
                         // `+2` to jump over the jump count and op code itself
                         self.move_cursor_n(jump_count as usize + 3);
@@ -436,20 +441,20 @@ impl<W: Write, E: Write> Vm<W, E> {
                     }
                 }
                 OpCode::Jump => {
-                    let b1 = self.frame().instr_offset(1);
-                    let b2 = self.frame().instr_offset(2);
+                    let b1 = self.instr_offset(1);
+                    let b2 = self.instr_offset(2);
                     let jump_count = u16::from_be_bytes([b1, b2]);
                     // `+ 2` to jump over the jump count itself
                     self.move_cursor_n(jump_count as usize + 3);
                 }
                 OpCode::Loop => {
-                    let b1 = self.frame().instr_offset(1);
-                    let b2 = self.frame().instr_offset(2);
+                    let b1 = self.instr_offset(1);
+                    let b2 = self.instr_offset(2);
                     let jump_count = u16::from_be_bytes([b1, b2]);
                     self.back_cursor_n(jump_count as usize);
                 }
                 OpCode::Call => {
-                    let params_n = self.frame().instr_offset(1) as usize;
+                    let params_n = self.instr_offset(1) as usize;
                     // TODO: because of this method requiruing exclusive reference can't put it
                     // inside a block where the a reference is taken. Consider restructuring it.
                     self.move_cursor_n(2);
@@ -460,10 +465,11 @@ impl<W: Write, E: Write> Vm<W, E> {
                     match callee {
                         Some(Value::Closure(id)) => {
                             let closure = self.heap.closures.get(&id).unwrap();
-                            if closure.func.arity != params_n {
+                            let func = self.heap.functions.get(&closure.func).unwrap();
+                            if func.arity != params_n {
                                 return Err(VmError::RuntimeError(RuntimeError::Other(format!(
                                     "Incorrect number of function parameters. Expect {}, got {}",
-                                    closure.func.arity, params_n
+                                    func.arity, params_n
                                 ))));
                             }
                             // TODO: cap a call frame vec size and return an error if the call is too deep.
@@ -504,25 +510,25 @@ impl<W: Write, E: Write> Vm<W, E> {
                     };
                 }
                 OpCode::Closure => {
-                    let idx = self.frame().instr_offset(1) as usize;
+                    let idx = self.instr_offset(1) as usize;
                     // TODO: any way to remove clone?
-                    let Value::Function(func_id) = &self.chunk().constants[idx] else {
+                    let Value::Function(func_id) = self.chunk().constants[idx] else {
                         panic!("Expected Value::Function.")
                     };
-                    let Some(func) = self.heap.functions.get(func_id) else {
+                    let Some(func) = self.heap.functions.get(&func_id) else {
                         return Err(VmError::RuntimeError(RuntimeError::Other(
                             "Expected function value type.".to_owned(),
                         )));
                     };
                     dbg!(&func.name);
-                    let upvalues_count = self.frame().instr_offset(2) as usize;
+                    let upvalues_count = self.instr_offset(2) as usize;
                     dbg!(upvalues_count);
-                    let mut upvalues = Vec::with_capacity(upvalues_count);
+                    let mut upvalues: Vec<Id<UpvalueLoc>> = Vec::with_capacity(upvalues_count);
                     for i in (0..upvalues_count * 2).step_by(2) {
                         dbg!(&i);
-                        let is_local = self.frame().instr_offset(3 + i);
+                        let is_local = self.instr_offset(3 + i);
                         dbg!(&is_local);
-                        let upv_idx = self.frame().instr_offset(3 + i + 1) as usize;
+                        let upv_idx = self.instr_offset(3 + i + 1) as usize;
                         dbg!(&upv_idx);
                         // Because the OpCode::Closure is executed at the end of the function
                         // definition, thus being the "current" function frame, the upvalue one
@@ -537,24 +543,29 @@ impl<W: Write, E: Write> Vm<W, E> {
                             // creating another upvalue so that changes made from one closure are
                             // visible to the other one.
                             if let Some(existing_obj_upvalue) =
-                                self.open_upvalues.iter().find(|v| v.borrow().loc == loc)
+                                self.open_upvalues.iter().find(|v| {
+                                    // v.borrow().loc == loc
+                                    let upv = self.heap.upvalues.get(v).unwrap();
+                                    *upv == loc
+                                })
                             {
-                                upvalues.push(existing_obj_upvalue.clone())
+                                upvalues.push(*existing_obj_upvalue)
                             } else {
-                                // All other closures will copy this Rc handle
-                                let obj_upvalue = Rc::new(RefCell::new(ObjUpvalue::new(loc)));
-                                upvalues.push(obj_upvalue.clone());
+                                // let obj_upvalue = Rc::new(RefCell::new(ObjUpvalue::new(loc)));
+                                let obj_upvalue =
+                                    self.heap.upvalues.allocate(UpvalueLoc::Stack(loc));
+                                upvalues.push(obj_upvalue);
                                 // Remember the opened upvalue.
                                 self.open_upvalues.push(obj_upvalue)
                             }
                         } else {
                             // If the upvalue is outside the current function, then we clone a
                             // handle to it from the current closure upvalues.
-                            upvalues.push(self.frame().closure.upvalues[upv_idx].clone());
+                            upvalues.push(self.frame().closure.upvalues[upv_idx]);
                         }
                     }
                     let closure_id = self.heap.closures.allocate(Closure {
-                        func: Rc::new(func.clone()),
+                        func: func_id,
                         upvalues,
                     });
                     self.stack.push(Value::Closure(closure_id));
@@ -610,16 +621,17 @@ impl<W: Write, E: Write> Vm<W, E> {
         let mut ids_to_remove = Vec::new();
         if !self.open_upvalues.is_empty() {
             for i in 0..self.open_upvalues.len() {
-                let v = &mut self.open_upvalues[i].borrow_mut();
-                if v.loc > top {
-                    match &v.loc {
+                let upv_id = self.open_upvalues[i];
+                let upv = self.heap.upvalues.get_mut(&upv_id).unwrap();
+                if *upv > top {
+                    match upv {
                         UpvalueLoc::Heap(_) => {
                             panic!(
                                 "Heap hoisted upvalue should've been popped from this vec already."
                             )
                         }
                         UpvalueLoc::Stack(_) => {
-                            v.hoist_to_heap();
+                            upv.hoist_to_heap();
                             ids_to_remove.push(i)
                         }
                     }
@@ -661,6 +673,18 @@ impl<W: Write, E: Write> Vm<W, E> {
                 _ => {}
             }
         }
+
+        for frame in &self.frames {
+            todo!()
+        }
+    }
+
+    fn instr(&self) -> u8 {
+        self.frame_func().chunk.code[self.frame().ip]
+    }
+
+    fn instr_offset(&self, n: usize) -> u8 {
+        self.frame_func().chunk.code[self.frame().ip + n]
     }
 }
 
@@ -685,14 +709,6 @@ impl CallFrame {
             ip: 0,
             slot_offset,
         }
-    }
-
-    fn instr(&self) -> u8 {
-        self.closure.func.chunk.code[self.ip]
-    }
-
-    fn instr_offset(&self, n: usize) -> u8 {
-        self.closure.func.chunk.code[self.ip + n]
     }
 }
 
