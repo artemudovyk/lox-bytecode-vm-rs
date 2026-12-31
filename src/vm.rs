@@ -80,13 +80,11 @@ impl<W: Write, E: Write> Vm<W, E> {
         func.chunk.disassemble("chunk", &mut self.heap);
         let func_id = self.heap.functions.allocate(func);
         self.stack.push(Value::Nil);
-        self.frames.push(CallFrame::new(
-            Closure {
-                func: func_id,
-                upvalues: Vec::new(),
-            },
-            0,
-        ));
+        let closure_id = self.heap.closures.allocate(Closure {
+            func: func_id,
+            upvalues: Vec::new(),
+        });
+        self.frames.push(CallFrame::new(closure_id, func_id, 0));
         self.interpret_cur_frame()?;
         Ok(())
     }
@@ -108,7 +106,7 @@ impl<W: Write, E: Write> Vm<W, E> {
     fn frame_func(&self) -> &Function {
         self.heap
             .functions
-            .get(&self.frames[self.frames.len() - 1].closure.func)
+            .get(&self.frames[self.frames.len() - 1].func)
             .unwrap()
     }
 
@@ -148,7 +146,7 @@ impl<W: Write, E: Write> Vm<W, E> {
                 let func = self
                     .heap
                     .functions
-                    .get(&self.frames[self.frames.len() - 1].closure.func)
+                    .get(&self.frames[self.frames.len() - 1].func)
                     .unwrap()
                     .clone();
                 func.chunk.disassemble_instruction(
@@ -398,22 +396,24 @@ impl<W: Write, E: Write> Vm<W, E> {
                 }
                 OpCode::GetUpvalue => {
                     let upv_idx = self.instr_offset(1);
+                    let closure = self.heap.closures.get(&self.frame().closure).unwrap();
                     let v = self
                         .heap
                         .upvalues
-                        .get(&self.frame().closure.upvalues[upv_idx as usize])
+                        .get(&closure.upvalues[upv_idx as usize])
                         .unwrap();
                     self.stack.push(v.as_value().clone());
                     self.move_cursor_n(2);
                 }
                 OpCode::SetUpvalue => {
                     let upv_idx = self.instr_offset(1);
+                    let closure = self.heap.closures.get(&self.frame().closure).unwrap();
                     let val = self
                         .stack
                         .last()
                         .expect("Expect at least 1 value on the stack.")
                         .clone();
-                    let upv_id = self.frame().closure.upvalues[upv_idx as usize];
+                    let upv_id = closure.upvalues[upv_idx as usize];
                     let upv = self.heap.upvalues.get_mut(&upv_id).unwrap();
                     upv.set(val);
                     self.move_cursor_n(2);
@@ -463,8 +463,8 @@ impl<W: Write, E: Write> Vm<W, E> {
                     // an exclusive reference to self to mutate it (e.g. pop from the stack).
                     let callee = self.stack.iter().nth_back(params_n).cloned();
                     match callee {
-                        Some(Value::Closure(id)) => {
-                            let closure = self.heap.closures.get(&id).unwrap();
+                        Some(Value::Closure(closure_id)) => {
+                            let closure = self.heap.closures.get(&closure_id).unwrap();
                             let func = self.heap.functions.get(&closure.func).unwrap();
                             if func.arity != params_n {
                                 return Err(VmError::RuntimeError(RuntimeError::Other(format!(
@@ -474,7 +474,8 @@ impl<W: Write, E: Write> Vm<W, E> {
                             }
                             // TODO: cap a call frame vec size and return an error if the call is too deep.
                             self.frames.push(CallFrame {
-                                closure: closure.clone(),
+                                closure: closure_id,
+                                func: closure.func,
                                 ip: 0,
                                 slot_offset: self.stack.len() - params_n - 1,
                             })
@@ -559,7 +560,8 @@ impl<W: Write, E: Write> Vm<W, E> {
                         } else {
                             // If the upvalue is outside the current function, then we clone a
                             // handle to it from the current closure upvalues.
-                            upvalues.push(self.frame().closure.upvalues[upv_idx]);
+                            let closure = self.heap.closures.get(&self.frame().closure).unwrap();
+                            upvalues.push(closure.upvalues[upv_idx]);
                         }
                     }
                     let closure_id = self.heap.closures.allocate(Closure {
@@ -646,7 +648,7 @@ impl<W: Write, E: Write> Vm<W, E> {
         }
     }
 
-    fn mark_roots(&mut self) {
+    fn gc_mark_roots(&mut self) {
         for val in &self.stack {
             // TODO: do we need to check if the object with this ID exists or it's to be
             // expected at that point? If we wouldn't call this fn from any other less expected
@@ -673,7 +675,13 @@ impl<W: Write, E: Write> Vm<W, E> {
         }
 
         for frame in &self.frames {
-            todo!()
+            self.heap.closures.mark(&frame.closure);
+            self.heap.functions.mark(&frame.func);
+
+            let closure = self.heap.closures.get(&frame.closure).unwrap();
+            for upv in &closure.upvalues {
+                self.heap.upvalues.mark(upv);
+            }
         }
     }
 
@@ -693,7 +701,10 @@ impl Default for Vm<io::Stdout> {
 }
 
 struct CallFrame {
-    closure: Closure,
+    closure: Id<Closure>,
+    /// Cached function id from the closure to avoid having to look up closure first, then look up
+    /// attached function.
+    func: Id<Function>,
     /// Instruction index into func.chunk.code
     ip: usize,
     /// Stack offset where call frame's locals begin.
@@ -701,9 +712,10 @@ struct CallFrame {
 }
 
 impl CallFrame {
-    fn new(closure: Closure, slot_offset: usize) -> Self {
+    fn new(closure: Id<Closure>, func: Id<Function>, slot_offset: usize) -> Self {
         Self {
             closure,
+            func,
             ip: 0,
             slot_offset,
         }
