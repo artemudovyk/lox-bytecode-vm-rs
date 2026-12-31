@@ -107,7 +107,7 @@ impl<W: Write, E: Write> Vm<W, E> {
         self.heap
             .functions
             .get(&self.frames[self.frames.len() - 1].func)
-            .unwrap()
+            .expect("Frame function must be on the heap.")
     }
 
     /// Current chunk.
@@ -147,7 +147,7 @@ impl<W: Write, E: Write> Vm<W, E> {
                     .heap
                     .functions
                     .get(&self.frames[self.frames.len() - 1].func)
-                    .unwrap()
+                    .expect("Frame function must be on the heap.")
                     .clone();
                 func.chunk.disassemble_instruction(
                     // Pointer math to calculate offset from the start of the vec to cursor to reuse
@@ -396,25 +396,37 @@ impl<W: Write, E: Write> Vm<W, E> {
                 }
                 OpCode::GetUpvalue => {
                     let upv_idx = self.instr_offset(1);
-                    let closure = self.heap.closures.get(&self.frame().closure).unwrap();
+                    let closure = self
+                        .heap
+                        .closures
+                        .get(&self.frame().closure)
+                        .expect("Closure must exist.");
                     let v = self
                         .heap
                         .upvalues
                         .get(&closure.upvalues[upv_idx as usize])
-                        .unwrap();
+                        .expect("Upvalue must exist.");
                     self.stack.push(v.as_value().clone());
                     self.move_cursor_n(2);
                 }
                 OpCode::SetUpvalue => {
                     let upv_idx = self.instr_offset(1);
-                    let closure = self.heap.closures.get(&self.frame().closure).unwrap();
+                    let closure = self
+                        .heap
+                        .closures
+                        .get(&self.frame().closure)
+                        .expect("Closure must exist.");
                     let val = self
                         .stack
                         .last()
                         .expect("Expect at least 1 value on the stack.")
                         .clone();
                     let upv_id = closure.upvalues[upv_idx as usize];
-                    let upv = self.heap.upvalues.get_mut(&upv_id).unwrap();
+                    let upv = self
+                        .heap
+                        .upvalues
+                        .get_mut(&upv_id)
+                        .expect("Upvalue must exist.");
                     upv.set(val);
                     self.move_cursor_n(2);
                 }
@@ -464,8 +476,16 @@ impl<W: Write, E: Write> Vm<W, E> {
                     let callee = self.stack.iter().nth_back(params_n).cloned();
                     match callee {
                         Some(Value::Closure(closure_id)) => {
-                            let closure = self.heap.closures.get(&closure_id).unwrap();
-                            let func = self.heap.functions.get(&closure.func).unwrap();
+                            let closure = self
+                                .heap
+                                .closures
+                                .get(&closure_id)
+                                .expect("Closure must exist.");
+                            let func = self
+                                .heap
+                                .functions
+                                .get(&closure.func)
+                                .expect("Function must exist.");
                             if func.arity != params_n {
                                 return Err(VmError::RuntimeError(RuntimeError::Other(format!(
                                     "Incorrect number of function parameters. Expect {}, got {}",
@@ -481,7 +501,11 @@ impl<W: Write, E: Write> Vm<W, E> {
                             })
                         }
                         Some(Value::NativeFunction(id)) => {
-                            let nfunc = self.heap.native_functions.get(&id).unwrap();
+                            let nfunc = self
+                                .heap
+                                .native_functions
+                                .get(&id)
+                                .expect("Native function must exist.");
                             if nfunc.arity != params_n {
                                 return Err(VmError::RuntimeError(RuntimeError::Other(format!(
                                     "Incorrect number of function parameters. Expect {}, got {}",
@@ -495,7 +519,8 @@ impl<W: Write, E: Write> Vm<W, E> {
                                 };
                                 params.push(v);
                             }
-                            let res = (nfunc.function)(params.as_slice()).unwrap();
+                            let res = (nfunc.function)(params.as_slice())
+                                .expect("Native function must produce a result(?).");
                             self.stack.pop(); // pop the function name from the stack
                             self.stack.push(res); // put the final result on the stack
                         }
@@ -546,7 +571,8 @@ impl<W: Write, E: Write> Vm<W, E> {
                             if let Some(existing_obj_upvalue) =
                                 self.open_upvalues.iter().find(|v| {
                                     // v.borrow().loc == loc
-                                    let upv = self.heap.upvalues.get(v).unwrap();
+                                    let upv =
+                                        self.heap.upvalues.get(v).expect("Upvalue must exist.");
                                     *upv == loc
                                 })
                             {
@@ -560,7 +586,11 @@ impl<W: Write, E: Write> Vm<W, E> {
                         } else {
                             // If the upvalue is outside the current function, then we clone a
                             // handle to it from the current closure upvalues.
-                            let closure = self.heap.closures.get(&self.frame().closure).unwrap();
+                            let closure = self
+                                .heap
+                                .closures
+                                .get(&self.frame().closure)
+                                .expect("Closure must exist.");
                             upvalues.push(closure.upvalues[upv_idx]);
                         }
                     }
@@ -622,7 +652,11 @@ impl<W: Write, E: Write> Vm<W, E> {
         if !self.open_upvalues.is_empty() {
             for i in 0..self.open_upvalues.len() {
                 let upv_id = self.open_upvalues[i];
-                let upv = self.heap.upvalues.get_mut(&upv_id).unwrap();
+                let upv = self
+                    .heap
+                    .upvalues
+                    .get_mut(&upv_id)
+                    .expect("Upvalue must exist.");
                 if *upv > top {
                     match upv {
                         Upvalue::Heap(_) => {
@@ -678,7 +712,11 @@ impl<W: Write, E: Write> Vm<W, E> {
             self.heap.closures.mark(&frame.closure);
             self.heap.functions.mark(&frame.func);
 
-            let closure = self.heap.closures.get(&frame.closure).unwrap();
+            let closure = self
+                .heap
+                .closures
+                .get(&frame.closure)
+                .expect("Closure must exist.");
             for upv in &closure.upvalues {
                 self.heap.upvalues.mark(upv);
             }
